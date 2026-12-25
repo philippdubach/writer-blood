@@ -13,6 +13,16 @@ test "safe_branch accepts ordinary names and rejects ref escapes" {
     assert !safe_branch("main.")
 }
 
+test "safe_remote accepts ordinary names and rejects option escapes" {
+    assert safe_remote("origin")
+    assert safe_remote("forgejo-1")
+    assert !safe_remote("")
+    assert !safe_remote("-upload-pack=x")
+    assert !safe_remote(".hidden")
+    assert !safe_remote("a/b")
+    assert !safe_remote("a b")
+}
+
 test "dest_path takes the destination of a rename" {
     assert dest_path("content/posts/a.md") == "content/posts/a.md"
     assert dest_path("content/posts/a.md -> content/posts/b.md") == "content/posts/b.md"

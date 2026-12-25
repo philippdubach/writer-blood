@@ -611,6 +611,7 @@ fn App.show_preview(mut a: App, j: writer.jobs.Job) needs { std.sys.Fs, std.sys.
     let to = log.find_from(" ", from) ?? return
     a.url = log[from..to].trim().clone()
     a.starting = false
+    if !a.url.starts_with("http://") && !a.url.starts_with("https://") { return }
     a.open_preview()
 }
 

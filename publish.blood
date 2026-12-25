@@ -98,7 +98,8 @@ pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
     let up = git(blog, ["rev-parse", "--abbrev-ref", "@{u}"])
     if up.ok {
         s.upstream = up.out.clone()
-        s.remote = host_of(git(blog, ["remote", "get-url", up.out.split("/")[0].clone()]).out)
+        let remote = up.out.split("/")[0].clone()
+        if safe_remote(remote) { s.remote = host_of(git(blog, ["remote", "get-url", remote]).out) }
     }
     let saved = writer.posts.saved_list(blog)
     // One status and one diff for all saved files, instead of two git calls per file.
@@ -112,6 +113,9 @@ pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
         if parts.len() == 3 { diff_of.push((dest_path(parts[2]), std.num.parse_i64(parts[0]) ?? 0, std.num.parse_i64(parts[1]) ?? 0)) }
     }
     for file in saved.files {
+        // The saved list lives in the checkout, so re-check it: a hand-edited
+        // entry must not become a path outside content/posts/.
+        if !writer.posts.safe_name(file) { continue }
         let path = "content/posts/$file"
         let status = ""
         for (p, xy) in status_of { if p == path { status = xy.clone() } }
@@ -139,6 +143,17 @@ pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
 }
 
 fn refuse(move s: State, why: str) -> State { s.error = why.clone(); s }
+
+/// A remote name safe as a `git` argument: letters, digits, dot, underscore and hyphen,
+/// not starting with `-` or `.`. A leading dash would be read as an option.
+pub fn safe_remote(r: str) -> bool {
+    if r == "" || r.starts_with("-") || r.starts_with(".") || r.ends_with(".") { return false }
+    for k in 0..r.len() {
+        let c = r.byte(k)
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 46 || c == 95 || c == 45) { return false }
+    }
+    true
+}
 
 /// A branch name safe to put in a `refs/heads/` ref: letters, digits, dot, underscore, hyphen and slash,
 /// with no empty part, no `..` and no leading or trailing dot or slash.
@@ -188,10 +203,13 @@ pub fn publish(blog: str, order: Order) -> State needs { std.sys.Process, std.sy
     s = state(blog)
     if s.foreign > 0 { return refuse(move s, "Another commit appeared on the branch; nothing was pushed.") }
     if s.waiting == 0 { return refuse(move s, "Nothing to push.") }
-    let cut = s.upstream.find("/") ?? 0
+    let upstream = s.upstream.clone()
+    let cut = upstream.find("/") ?? return refuse(move s, "Refusing to push: the upstream \"${upstream}\" has no remote name.")
+    let remote = s.upstream[0..cut].clone()
+    if !safe_remote(remote) { return refuse(move s, "Refusing to push: the upstream remote name \"${remote}\" is not a safe remote name.") }
     let to = s.upstream[cut + 1..s.upstream.len()].clone()
     if !safe_branch(to) { return refuse(move s, "Refusing to push: the upstream branch name \"${to}\" is not a safe branch name.") }
-    let r = git(blog, ["push", s.upstream[0..cut].clone(), "HEAD:refs/heads/$to"])
+    let r = git(blog, ["push", remote, "HEAD:refs/heads/$to"])
     if !r.ok { let why = "The commit is made, but the push failed: ${reason(r.err)}. Press Publish again to retry the push."; return refuse(move s, why) }
     let count = s.waiting
     let saved = writer.posts.saved_list(blog)

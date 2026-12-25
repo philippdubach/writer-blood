@@ -576,7 +576,7 @@ fn App.press(mut a: App, mut c: ui.Cmds<Msg>, e: ui.InputEvent, right: bool, cli
     }
     if e.mods.cmd && clicks == 1 {
         for m in a.ed.block(p.block).marks {
-            if m.kind is .Link && m.from <= p.at && p.at <= m.to && m.href.starts_with("http") { a.open_outside([m.href.clone()]); return }
+            if m.kind is .Link && m.from <= p.at && p.at <= m.to && (m.href.starts_with("http://") || m.href.starts_with("https://")) { a.open_outside([m.href.clone()]); return }
         }
     }
     if clicks >= 3 {

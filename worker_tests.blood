@@ -1,5 +1,18 @@
 namespace writer.worker.tests
 
+test "safe_picture accepts one file name and rejects paths and URL tricks" {
+    assert writer.worker.safe_picture("photo-1.jpg")
+    assert writer.worker.safe_picture("a_b.webp")
+    assert !writer.worker.safe_picture("")
+    assert !writer.worker.safe_picture("../secret")
+    assert !writer.worker.safe_picture("sub/dir.jpg")
+    assert !writer.worker.safe_picture("a?x=y")
+    assert !writer.worker.safe_picture("a#frag")
+    assert !writer.worker.safe_picture("a%20b.jpg")
+    assert !writer.worker.safe_picture(".hidden.jpg")
+    assert !writer.worker.safe_picture("a b.jpg")
+}
+
 test "the newest Pangram model wins, by number" {
     assert writer.worker.newest(["pangram-4", "pangram-4.2", "pangram-4.10", "default", "pangram-x"]) == "pangram-4.10"
     assert writer.worker.newest([]) == "default"

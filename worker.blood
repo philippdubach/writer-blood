@@ -40,7 +40,10 @@ fn key(name: str, variable: str) -> str needs { std.sys.Process, std.sys.Env } {
 }
 
 /// Runs curl. The headers go in through its standard input, so no key shows in a list of processes.
+/// A header with a line break would inject extra curl config, and the URL must be HTTPS.
 fn curl(args: [str], headers: [str]) -> (bool, str) needs { std.sys.Process } {
+    if args.len() == 0 || !args[args.len() - 1].starts_with("https://") { return (false, "curl URL is not HTTPS") }
+    for h in headers { if h.contains("\n") || h.contains("\r") { return (false, "bad curl header") } }
     let c = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "-K", "-", "--proto", "=https", "--tlsv1.2"] { std.sys.arg(mut c, a) }
     for a in args { std.sys.arg(mut c, a) }
@@ -195,8 +198,21 @@ pub fn verdict(v: std.json.Value, spans: Vec<(u64, u64, u64)>) -> Verdict {
 
 /// Finds the picture `name` on this Mac or on the blog's image server, and writes it to `out` as
 /// width, height (four bytes each) and pixels, at most `wide` pixels across.
+/// A picture name is one file name from the post's `src`: letters, digits, dot,
+/// underscore and hyphen, no `..`, no leading dot, no slash. It is used as a
+/// local path and in the CDN URL, so anything else could escape or alter it.
+pub fn safe_picture(name: str) -> bool {
+    if name == "" || name.contains("..") || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
 fn picture(blog: str, name: str, out: str, wide: u64) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if name == "" || name.contains("..") || name.starts_with("/") || name.contains(" ") { return 1 }
+    if !safe_picture(name) { return 1 }
     let file = "$blog/tmp/preview/static/local-cdn/$name"
     if !(std.sys.Fs.exists(file) ?? false) {
         let dir = "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Caches/com.philippdubach.writer-blood"
