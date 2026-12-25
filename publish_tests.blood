@@ -1,0 +1,14 @@
+namespace writer.publish
+
+test "safe_branch accepts ordinary names and rejects ref escapes" {
+    assert safe_branch("main")
+    assert safe_branch("feature/typing-fix")
+    assert safe_branch("v1.2")
+    assert !safe_branch("")
+    assert !safe_branch("..")
+    assert !safe_branch("../main")
+    assert !safe_branch("-main")
+    assert !safe_branch("main ")
+    assert !safe_branch("/main")
+    assert !safe_branch("main.")
+}

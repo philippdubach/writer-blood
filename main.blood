@@ -24,9 +24,18 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
     provide { ui.WindowHost, writer.mac.Mac } { window(move a, if last > 1 { args[1].clone() } else { "" }, steps)? }
 }
 
-fn window(move a: writer.app.App, first: str, steps: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.mac.Mac } fails { std.sys.IoError } {
+/// Removes `writer-blood-*` folders from older runs; the current folder `keep` is left alone.
+fn sweep_old_dirs(keep: str) needs { std.sys.Fs, std.sys.Env } {
+    let root = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    for e in std.sys.Fs.list(root) ?? [] {
+        if e.name.starts_with("writer-blood-") && "${root}/${e.name}" != keep { try { std.sys.Fs.remove("${root}/${e.name}")? } catch { _ => {} } }
+    }
+}
+
+fn window(move a: writer.app.App, first: str, steps: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, ui.WindowHost, writer.mac.Mac } fails { std.sys.IoError } {
     let r = if steps.len() > 0 { ui.app.Runner.open_headless<ui.app.Main, writer.app.Msg>() } else { ui.app.Runner.open<ui.app.Main, writer.app.Msg>() }
     defer r.close()
+    sweep_old_dirs(a.dir)
     for (face, name) in writer.host.FONTS { r.font(face, name) }
     a.recall()
     let started = false

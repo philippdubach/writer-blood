@@ -120,6 +120,8 @@ pub struct App {
     pub posts: Vec<writer.posts.Post> = []
     pub rows: Vec<Row> = []
     pub closed: Vec<str> = []
+    /// Fitted sidebar titles, keyed by (title, dots width).
+    pub fits: Vec<(str, f32, str)> = []
 
     pub file: str = ""
     /// The file's name, cut to fit the bar.
@@ -307,7 +309,37 @@ priv fn year_of(p: writer.posts.Post) -> str { if p.date.len() >= 4 { p.date[0..
 
 priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
+/// Re-reads only the saved file and refreshes the sidebar, instead of reading every post.
+pub fn App.list_one(mut a: App) needs { std.sys.Fs, writer.layout.Ruler } {
+    if a.file == "" { return }
+    match writer.posts.meta_of(a.blog, a.file) {
+        .Some(p) => {
+            let found = false
+            for k in 0..a.posts.len() { if a.posts[k].file == a.file { a.posts[k] = p.clone(); found = true } }
+            if !found { a.posts.push(p) }
+            a.posts.sort_by({ x, y => "${y.date}${y.file}".cmp("${x.date}${x.file}") })
+            a.lines()
+        }
+        .None => a.list()
+    }
+}
+
+/// `fit` for a sidebar title, cached by title and draft/unlisted dots width.
+fn App.fit_cached(mut a: App, title: str, dots: f32) -> str needs { writer.layout.Ruler } {
+    for (t, d, fitted) in a.fits { if t == title && d == dots { return fitted.clone() } }
+    let fitted = fit(title, 13.0, SIDE - 16.0 - 28.0 - 10.0 - dots)
+    a.fits.push((title.clone(), dots, fitted.clone()))
+    fitted
+}
+
 fn App.lines(mut a: App) needs { writer.layout.Ruler } {
+    let counts: Vec<(str, u64)> = []
+    for p in a.posts {
+        let y = year_of(p)
+        let hit = false
+        for k in 0..counts.len() { if counts[k].0 == y { counts[k] = (y.clone(), counts[k].1 + 1); hit = true } }
+        if !hit { counts.push((y.clone(), 1)) }
+    }
     let rows: Vec<Row> = []
     let year = ""
     let month = ""
@@ -318,7 +350,7 @@ fn App.lines(mut a: App) needs { writer.layout.Ruler } {
             year = y.clone()
             month = ""
             let count: u64 = 0
-            for p in a.posts { if year_of(p) == year { count += 1 } }
+            for (cy, n) in counts { if cy == year { count = n } }
             rows.push(.Year { name: y.clone(), count, open: !a.closed.contains(y) })
         }
         if a.closed.contains(year) { continue }
@@ -326,7 +358,7 @@ fn App.lines(mut a: App) needs { writer.layout.Ruler } {
         let m = if d.len() >= 7 { MONTHS[((std.num.parse_u64(d[5..7]) ?? 1) + 11) % 12].clone() } else { "" }
         if m != month { month = m.clone(); rows.push(.Month { name: m }) }
         let dots: f32 = if a.posts[i].draft || a.posts[i].unlisted { 22.0 } else { 0.0 }
-        rows.push(.Post { i, title: fit(a.posts[i].title, 13.0, SIDE - 16.0 - 28.0 - 10.0 - dots) })
+        rows.push(.Post { i, title: a.fit_cached(a.posts[i].title.clone(), dots) })
         at += 1
     }
     a.rows = move rows
@@ -468,7 +500,7 @@ fn App.save(mut a: App, mut c: ui.Cmds<Msg>) -> bool needs { std.sys.Fs, std.sys
         .Done { hash } => {
             a.base = hash
             a.seen = 0
-            a.list()
+            a.list_one()
             a.start(mut c, .State, ["state", a.blog.clone()])
             true
         }

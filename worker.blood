@@ -42,7 +42,7 @@ fn key(name: str, variable: str) -> str needs { std.sys.Process, std.sys.Env } {
 /// Runs curl. The headers go in through its standard input, so no key shows in a list of processes.
 fn curl(args: [str], headers: [str]) -> (bool, str) needs { std.sys.Process } {
     let c = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-K", "-"] { std.sys.arg(mut c, a) }
+    for a in ["-sS", "-K", "-", "--proto", "=https", "--tlsv1.2"] { std.sys.arg(mut c, a) }
     for a in args { std.sys.arg(mut c, a) }
     let config = ""
     for h in headers { config.push("header = ${std.json.encode(h)}\n") }
@@ -142,15 +142,17 @@ fn detect(file: str, mode: str) -> str needs { std.sys.Fs, std.sys.Process, std.
     let (ok, started) = curl(["-m", "30", "--data-binary", "@$file.send", "$api/task"], head)
     let task = writer.claude.text_of(writer.claude.json(started), "task_id")
     if !ok || task == "" { return wrong(if ok { complaint(started) } else { "Pangram cannot be reached: $started" }) }
-    for _ in 0..120 {
-        std.sys.Clock.sleep(std.time.millis(1500))
+    let last = ""
+    for i in 0..120 {
+        std.sys.Clock.sleep(std.time.millis(if i < 20 { 1500 } else if i < 60 { 3000 } else { 6000 }))
         let (_, raw) = curl(["-m", "30", "$api/task/$task"], head)
+        last = raw.clone()
         let v = writer.claude.json(raw)
         let stage = writer.claude.text_of(v, "stage")
         if stage == "STAGE_FAILED" { return wrong("Pangram could not check the text: ${writer.claude.text_of(v, "headline")}") }
         if stage == "STAGE_SUCCESS" { return std.json.encode(verdict(v, spans)) }
     }
-    wrong("Pangram did not answer in time. Try again.")
+    wrong(if last == "" { "Pangram did not answer in time. Try again." } else { complaint(last) })
 }
 
 fn complaint(raw: str) -> str {
@@ -199,7 +201,7 @@ fn picture(blog: str, name: str, out: str, wide: u64) -> u8 needs { std.sys.Fs, 
     if !(std.sys.Fs.exists(file) ?? false) {
         let dir = "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Caches/com.philippdubach.writer-blood"
         std.sys.Fs.make_dir_all(dir) ?? return 1
-        file = "$dir/${name.replace("/", "_")}"
+        file = "$dir/${writer.posts.hash_of(name)}"
         if !(std.sys.Fs.exists(file) ?? false) {
             let (ok, _) = curl(["-f", "-m", "60", "-o", "$file.part", "https://static.philippdubach.com/cdn-cgi/image/width=1200,quality=80,format=auto/$name"], [])
             if !ok { return 1 }
