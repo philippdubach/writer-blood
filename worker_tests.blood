@@ -13,6 +13,14 @@ test "safe_picture accepts one file name and rejects paths and URL tricks" {
     assert !writer.worker.safe_picture("a b.jpg")
 }
 
+test "safe_task accepts ids and rejects URL tricks" {
+    assert writer.worker.safe_task("task-1_2")
+    assert !writer.worker.safe_task("")
+    assert !writer.worker.safe_task("a/b")
+    assert !writer.worker.safe_task("a?x=y")
+    assert !writer.worker.safe_task("a#frag")
+}
+
 test "the newest Pangram model wins, by number" {
     assert writer.worker.newest(["pangram-4", "pangram-4.2", "pangram-4.10", "default", "pangram-x"]) == "pangram-4.10"
     assert writer.worker.newest([]) == "default"

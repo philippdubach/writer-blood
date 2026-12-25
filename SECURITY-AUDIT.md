@@ -45,6 +45,19 @@ injection, key exposure, or path escape past a validated boundary was found.
   folder kept.
 - Picture decode: magic bytes and size checked before rendering.
 
+## Reaudit, 2026-12-25 (Glimmer)
+
+A full second pass over the fixed tree, done by the main model. All six fixes
+were re-read in place and hold. Re-checked: `jobs.blood` shell positional
+parameters, `posts` save/backup/new-draft (day comes from `iso()`, title is
+JSON-quoted), JSON decode fallbacks, `claude.system` task names (hardcoded
+`check`/`rewrite`), `Fs.remove` semantics in the std (unlinks a symlink, it
+does not follow it), and parser slicing in `doc.blood`/`claude.blood`.
+
+One missed case of the same URL class was found and fixed: the Pangram
+`task_id` from an API answer went into a curl URL unchecked. New `safe_task`
+allows letters, digits, hyphen and underscore only.
+
 ## Residual risks
 
 - `WRITER_CLAUDE_URL` and `PANGRAM_API_URL` come from the environment

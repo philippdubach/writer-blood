@@ -144,7 +144,7 @@ fn detect(file: str, mode: str) -> str needs { std.sys.Fs, std.sys.Process, std.
     std.sys.Fs.write("$file.send", std.bytes.of_str("{\"text\":${std.json.encode(text)},\"model\":${std.json.encode(model)},\"public_dashboard_link\":false}")) ?? return wrong("The text could not be written")
     let (ok, started) = curl(["-m", "30", "--data-binary", "@$file.send", "$api/task"], head)
     let task = writer.claude.text_of(writer.claude.json(started), "task_id")
-    if !ok || task == "" { return wrong(if ok { complaint(started) } else { "Pangram cannot be reached: $started" }) }
+    if !ok || !safe_task(task) { return wrong(if ok { complaint(started) } else { "Pangram cannot be reached: $started" }) }
     let last = ""
     for i in 0..120 {
         std.sys.Clock.sleep(std.time.millis(if i < 20 { 1500 } else if i < 60 { 3000 } else { 6000 }))
@@ -162,6 +162,18 @@ fn complaint(raw: str) -> str {
     let v = writer.claude.json(raw)
     for k in ["error", "message", "detail"] { let t = writer.claude.text_of(v, k); if t != "" { return "Pangram refused the request: $t" } }
     "Pangram did not start the check."
+}
+
+/// A Pangram task id from an API answer, used in a curl URL: letters, digits,
+/// hyphen and underscore only, so it cannot add a path or query to the URL.
+pub fn safe_task(id: str) -> bool {
+    if id == "" { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
 }
 
 fn squeeze(s: str) -> str {
