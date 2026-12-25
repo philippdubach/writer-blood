@@ -24,6 +24,15 @@ measurement or a design decision first.
    tests cover every mark kind, nested italics, and 512 overlapping marks. Benchmark with
    512 marks: 704 µs before and 47.3 µs after.
 
+## Parity guards
+
+- `publish.state()` now takes the destination path of a rename: `dest_path` handles
+  `orig -> new` in porcelain output, `orig => new` in numstat output, and a quoted
+  whole field.
+- The startup sweep only deletes `writer-blood-<ns>` folders started more than an
+  hour ago, so a second running instance keeps its job files. Recent and
+  unparsable names are left alone.
+
 ## Deferred
 
 10. Temp-dir name uses wall-clock nanoseconds only. No pid or random API was found in

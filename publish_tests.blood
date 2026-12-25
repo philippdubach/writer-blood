@@ -12,3 +12,10 @@ test "safe_branch accepts ordinary names and rejects ref escapes" {
     assert !safe_branch("/main")
     assert !safe_branch("main.")
 }
+
+test "dest_path takes the destination of a rename" {
+    assert dest_path("content/posts/a.md") == "content/posts/a.md"
+    assert dest_path("content/posts/a.md -> content/posts/b.md") == "content/posts/b.md"
+    assert dest_path("content/posts/a.md => content/posts/b.md") == "content/posts/b.md"
+    assert dest_path("\"content/posts/a b.md -> content/posts/c d.md\"") == "content/posts/c d.md"
+}

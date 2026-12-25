@@ -1,0 +1,11 @@
+namespace writer
+
+test "stale_dir only flags folders older than an hour" {
+    let now: i64 = 1_798_000_000_000_000_000
+    assert stale_dir("writer-blood-1797996399999999999", now)
+    assert !stale_dir("writer-blood-1797996400000000000", now)
+    assert !stale_dir("writer-blood-1797999999999999999", now)
+    assert !stale_dir("writer-blood-1798000000000000000", now)
+    assert !stale_dir("writer-blood-not-a-number", now)
+    assert !stale_dir("other-folder", now)
+}

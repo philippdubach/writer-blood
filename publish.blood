@@ -80,6 +80,19 @@ pub fn host_of(url: str) -> str {
     s
 }
 
+/// The destination path of a `git status` or `git diff --numstat` path field.
+/// Renames appear as `orig -> new` in porcelain output and `orig => new` in numstat output.
+/// Git may quote the whole field with `"` when the name holds special characters.
+pub fn dest_path(field: str) -> str {
+    let f = field.clone()
+    if f.len() >= 2 && f.starts_with("\"") && f.ends_with("\"") { f = f[1..f.len() - 1].clone() }
+    let parts = f.split(" -> ")
+    if parts.len() > 1 { return parts[parts.len() - 1].clone() }
+    let parts = f.split(" => ")
+    if parts.len() > 1 { return parts[parts.len() - 1].clone() }
+    f.clone()
+}
+
 pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
     let s = State { branch: git(blog, ["rev-parse", "--abbrev-ref", "HEAD"]).out }
     let up = git(blog, ["rev-parse", "--abbrev-ref", "@{u}"])
@@ -91,12 +104,12 @@ pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
     // One status and one diff for all saved files, instead of two git calls per file.
     let status_of: Vec<(str, str)> = []
     for line in git(blog, ["status", "--porcelain", "--", "content/posts/"]).out.lines() {
-        if line.len() > 3 { status_of.push((line[3..line.len()].clone(), line[0..2].clone())) }
+        if line.len() > 3 { status_of.push((dest_path(line[3..line.len()].clone()), line[0..2].clone())) }
     }
     let diff_of: Vec<(str, i64, i64)> = []
     for line in git(blog, ["diff", "--numstat", "HEAD", "--", "content/posts/"]).out.lines() {
         let parts = line.split("\t")
-        if parts.len() == 3 { diff_of.push((parts[2].clone(), std.num.parse_i64(parts[0]) ?? 0, std.num.parse_i64(parts[1]) ?? 0)) }
+        if parts.len() == 3 { diff_of.push((dest_path(parts[2]), std.num.parse_i64(parts[0]) ?? 0, std.num.parse_i64(parts[1]) ?? 0)) }
     }
     for file in saved.files {
         let path = "content/posts/$file"
