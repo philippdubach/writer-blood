@@ -34,3 +34,27 @@ test "only changed blocks are laid out again" {
         assert p.tops[3] > was
     }
 }
+
+test "incremental relayout matches a fresh lay after typing and deleting" {
+    provide { writer.layout.Ruler.Fixed } {
+        let src = "+++\n+++\n\nword word word word word word word word\n\nsecond block\n"
+        let e = writer.edit.Ed.open(writer.doc.parse(src))
+        let p = writer.layout.Page {}
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        e.select(writer.edit.Pos { block: 0, at: e.doc.blocks[0].text.len() }, false)
+        e.type_text(" tail")
+        e.backspace(false)
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        let fresh = writer.layout.Page {}
+        fresh.update(e.doc, 93.0, 0) { _ => .None }
+        assert p.laid[0].h == fresh.laid[0].h
+        assert p.laid[0].lines.len() == fresh.laid[0].lines.len()
+        assert p.laid[0].pos.len() == fresh.laid[0].pos.len()
+        for k in 0..p.laid[0].lines.len() {
+            assert p.laid[0].lines[k] == fresh.laid[0].lines[k]
+        }
+        for k in 0..p.laid[0].pos.len() {
+            assert p.laid[0].pos[k] == fresh.laid[0].pos[k]
+        }
+    }
+}

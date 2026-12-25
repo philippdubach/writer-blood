@@ -64,6 +64,8 @@ pub struct Block {
     pub dirty: bool = false
     /// Changes whenever the block's look may have changed; the layout cache compares it.
     pub rev: u64 = 0
+    /// Byte offset of the last edit in this block; layout re-measures from the line that holds it.
+    pub edit_at: u64 = 0
 }
 
 @derive(Eq, Show)

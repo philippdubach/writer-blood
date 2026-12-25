@@ -162,10 +162,9 @@ priv fn indent(b: writer.doc.Block) -> f32 {
     }
 }
 
-/// Lays out `b` in a column `width` wide. `art` is the size of an image block's picture; its source
-/// shows below only when it is `open`, with the caret in it.
-pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>, open: bool) -> Laid needs { Ruler } {
-    let (size, line_h, before) = measure_of(b.kind)
+/// The header of a laid-out block: revision, width, kind, indent, spacing above and picture size.
+priv fn lay_header(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>) -> Laid {
+    let (_, _, before) = measure_of(b.kind)
     let l = Laid { rev: b.rev, width, kind: b.kind, x: indent(b), segs: segments(b) }
     l.before = match prev {
         .None => 0.0
@@ -186,30 +185,40 @@ pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: 
         l.art_h = h * scale
         l.top = l.art_h + 8.0
     }
-    let n = b.text.len()
-    let room = width - l.x - pad
-    l.pos = Vec.filled<f32>(n + 1, 0.0)
-    let start: f32 = 0.0
-    for s in mut l.segs {
+    l
+}
+
+/// Fills `pos` for bytes after `from_byte`, measuring only the segments that reach past it.
+/// `pos[from_byte]` must already hold the distance of that byte.
+priv fn fill_pos(b: writer.doc.Block, mut segs: Vec<Seg>, from_byte: u64, mut pos: Vec<f32>) needs { Ruler } {
+    for s in mut segs {
         let (a, d) = Ruler.metrics(s.size, s.face)
         s.asc = a
         s.desc = d
+        let lo = if s.from > from_byte { s.from } else { from_byte }
+        if lo >= s.to { continue }
         let stops: Vec<u64> = []
-        for i in s.from + 1..s.to + 1 { if b.text.is_char_boundary(i) { stops.push(i - s.from) } }
+        for i in lo + 1..s.to + 1 { if b.text.is_char_boundary(i) { stops.push(i - lo) } }
         let xs: Vec<f32> = Vec.filled<f32>(stops.len(), 0.0)
-        Ruler.stops(b.text[s.from..s.to].clone(), s.size, s.face, stops, mut xs)
+        Ruler.stops(b.text[lo..s.to].clone(), s.size, s.face, stops, mut xs)
+        let start = pos[lo]
         let k: u64 = 0
         let last: f32 = 0.0
-        for i in s.from + 1..s.to + 1 {
-            if k < stops.len() && stops[k] == i - s.from { last = xs[k]; k += 1 }
-            l.pos[i] = start + last
+        for i in lo + 1..s.to + 1 {
+            if k < stops.len() && stops[k] == i - lo { last = xs[k]; k += 1 }
+            pos[i] = start + last
         }
-        start = l.pos[s.to]
     }
-    let (asc, desc) = Ruler.metrics(size, base_seg(b.kind).face)
+}
+
+/// Breaks the text from byte `from` into lines and appends them to `l.lines`. Returns the total height.
+priv fn break_lines(b: writer.doc.Block, pos: Vec<f32>, room: f32, from0: u64, y0: f32, move lines: Vec<Line>) -> (f32, Vec<Line>) needs { Ruler } {
+    let (_, line_h, _) = measure_of(b.kind)
+    let (asc, desc) = Ruler.metrics(measure_of(b.kind).0, base_seg(b.kind).face)
     let base = (line_h - asc - desc) / 2.0 + asc
-    let y: f32 = 0.0
-    let from: u64 = 0
+    let n = b.text.len()
+    let y = y0
+    let from = from0
     loop {
         // The last place a line may end, and the first character that no longer fits.
         let i = from
@@ -221,7 +230,7 @@ pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: 
             let c = b.text.byte(i)
             if c == '\n' && hard_break(b, i) { end = i; next = i + 1; done = false; break }
             if c == ' ' || c == '\n' { brk = i + 1 }
-            else if l.pos[i + 1] - l.pos[from] > room {
+            else if pos[i + 1] - pos[from] > room {
                 end = if brk > from { brk } else { if i > from { b.text.floor_char_boundary(i) } else { i + 1 } }
                 while end < n && !b.text.is_char_boundary(end) { end += 1 }
                 next = end
@@ -232,11 +241,57 @@ pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: 
             if (c == '-' || c == '/') && i > from { brk = i + 1 }
             i += 1
         }
-        l.lines.push(Line { from, to: end, y, base, h: line_h })
+        lines.push(Line { from, to: end, y, base, h: line_h })
         y += line_h
         if done { break }
         from = next
     }
+    (y, move lines)
+}
+
+/// Lays out `b` in a column `width` wide. `art` is the size of an image block's picture; its source
+/// shows below only when it is `open`, with the caret in it.
+pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>, open: bool) -> Laid needs { Ruler } {
+    let (size, _, _) = measure_of(b.kind)
+    let _ = size
+    let boxed = b.kind.is_source() && !(b.kind is .Rule)
+    let pad: f32 = if boxed { 10.0 } else { 0.0 }
+    let l = lay_header(b, prev, width, art)
+    let n = b.text.len()
+    let room = width - l.x - pad
+    l.pos = Vec.filled<f32>(n + 1, 0.0)
+    fill_pos(b, mut l.segs, 0, mut l.pos)
+    let (y, lines) = break_lines(b, l.pos, room, 0, 0.0, move [])
+    l.lines = move lines
+    l.h = l.top + y + pad
+    if art is .Some(_) && !open { l.folded = true; l.h = l.art_h }
+    l
+}
+
+/// Re-lays `b` after one edit, reusing the lines and positions before the line that holds `b.edit_at`.
+/// Falls back to a full `lay` when the previous layout cannot be reused.
+pub fn relayout(old: Laid, b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>, open: bool) -> Laid needs { Ruler } {
+    let folded = art is .Some(_) && !open
+    if old.width != width || old.kind != b.kind || old.lines.is_empty() || old.pos.is_empty() || old.folded != folded || old.art_h != 0.0 { return lay(b, prev, width, art, open) }
+    let n = b.text.len()
+    if b.edit_at > n { return lay(b, prev, width, art, open) }
+    let at = if b.edit_at >= old.pos.len() { old.pos.len() - 1 } else { b.edit_at }
+    let li = old.line_of(at)
+    let start_byte = old.lines[li].from
+    if start_byte > n { return lay(b, prev, width, art, open) }
+    let boxed = b.kind.is_source() && !(b.kind is .Rule)
+    let pad: f32 = if boxed { 10.0 } else { 0.0 }
+    let l = lay_header(b, prev, width, art)
+    let room = width - l.x - pad
+    l.pos = Vec.filled<f32>(n + 1, 0.0)
+    let k: u64 = 0
+    while k <= start_byte && k < old.pos.len() && k <= n { l.pos[k] = old.pos[k]; k += 1 }
+    fill_pos(b, mut l.segs, start_byte, mut l.pos)
+    let kept: Vec<Line> = []
+    for j in 0..li { kept.push(old.lines[j]) }
+    let y0: f32 = if li > 0 { old.lines[li - 1].y + old.lines[li - 1].h } else { 0.0 }
+    let (y, lines) = break_lines(b, l.pos, room, start_byte, y0, move kept)
+    l.lines = move lines
     l.h = l.top + y + pad
     if art is .Some(_) && !open { l.folded = true; l.h = l.art_h }
     l
@@ -296,14 +351,19 @@ pub fn Page.update(mut p: Page, doc: writer.doc.Doc, width: f32, caret: u64, art
     while tail < had - head && tail < n - head && fresh(old[had - 1 - tail], doc, n - 1 - tail, width, caret) { tail += 1 }
     let out: Vec<Laid> = Vec.with_capacity(n)
     let rest: Vec<Laid> = []
+    let mid_old: Vec<Laid> = []
     let i: u64 = 0
     for l in move old {
-        if i < head { out.push(move l) } else if i >= had - tail { rest.push(move l) }
+        if i < head { out.push(move l) } else if i >= had - tail { rest.push(move l) } else if had == n { mid_old.push(move l) }
         i += 1
     }
     for k in head..n - tail {
         let prev: Option<writer.doc.Kind> = if k > 0 { .Some(doc.blocks[k - 1].kind) } else { .None }
-        out.push(lay(doc.blocks[k], prev, width, art(doc.blocks[k]), k == caret))
+        if k - head < mid_old.len() && mid_old[k - head].rev != 0 {
+            out.push(relayout(mid_old[k - head], doc.blocks[k], prev, width, art(doc.blocks[k]), k == caret))
+        } else {
+            out.push(lay(doc.blocks[k], prev, width, art(doc.blocks[k]), k == caret))
+        }
     }
     for l in move rest { out.push(move l) }
     p.laid = move out
