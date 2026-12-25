@@ -1,5 +1,85 @@
 namespace writer.layout.tests
 
+/// The original cut-by-cut implementation, used as an equivalence oracle.
+priv fn reference_segments(b: writer.doc.Block) -> Vec<writer.layout.Seg> {
+    let base = writer.layout.Seg { from: 0, to: 0, face: writer.layout.SERIF, size: writer.layout.BODY, tone: .Text }
+    if b.kind is .Quote { base.face = writer.layout.SERIF_ITALIC; base.tone = .Muted }
+    let cuts: Vec<u64> = [0, b.text.len()]
+    for m in b.marks { if !(m.kind is .Esc) { cuts.push(m.from); cuts.push(m.to) } }
+    cuts.sort()
+    let out: Vec<writer.layout.Seg> = []
+    for i in 1..cuts.len() {
+        let from = cuts[i - 1]
+        let to = cuts[i]
+        if to <= from { continue }
+        let s = base
+        s.from = from
+        s.to = to
+        let bold = base.face == writer.layout.SERIF_BOLD || base.face == writer.layout.SERIF_BOLD_ITALIC
+        let italic = base.face == writer.layout.SERIF_ITALIC || base.face == writer.layout.SERIF_BOLD_ITALIC
+        let mono = base.face == writer.layout.MONO
+        for m in b.marks {
+            if m.from > from || m.to < to { continue }
+            match m.kind {
+                .Bold => bold = true
+                .Italic => italic = !italic
+                .Strike => s.strike = true
+                .Code => { mono = true; s.chip = true }
+                .Link => s.link = true
+                .Lit => { mono = true; s.tone = .Source }
+                .Ins => s.tone = .Added
+                .Del => { s.tone = .Removed; s.strike = true }
+                .Esc => {}
+            }
+        }
+        if mono { s.face = writer.layout.MONO; if !(base.face == writer.layout.MONO) { s.size = base.size * 0.82 } }
+        else { s.face = if bold && italic { writer.layout.SERIF_BOLD_ITALIC } else if bold { writer.layout.SERIF_BOLD } else if italic { writer.layout.SERIF_ITALIC } else { writer.layout.SERIF } }
+        out.push(s)
+    }
+    out
+}
+
+priv fn check_segments(b: writer.doc.Block) needs { writer.layout.Ruler } {
+    let got = writer.layout.lay(b, .None, 600.0, .None, true).segs
+    for s in mut got { s.asc = 0.0; s.desc = 0.0 }
+    assert got == reference_segments(b)
+}
+
+test "segments preserve overlapping mark semantics" {
+    provide { writer.layout.Ruler.Fixed } {
+        let b = writer.doc.Block { kind: .Para, raw: "", gap: "", text: "abcdefghij", marks: [
+            writer.doc.Mark { from: 0, to: 8, kind: .Bold },
+            writer.doc.Mark { from: 1, to: 9, kind: .Italic },
+            writer.doc.Mark { from: 2, to: 4, kind: .Italic },
+            writer.doc.Mark { from: 3, to: 7, kind: .Strike },
+            writer.doc.Mark { from: 4, to: 6, kind: .Code },
+            writer.doc.Mark { from: 0, to: 10, kind: .Link },
+            writer.doc.Mark { from: 5, to: 9, kind: .Lit },
+            writer.doc.Mark { from: 6, to: 8, kind: .Ins },
+            writer.doc.Mark { from: 7, to: 9, kind: .Del },
+            writer.doc.Mark { from: 8, to: 10, kind: .Lit },
+            writer.doc.Mark { from: 0, to: 10, kind: .Esc },
+        ] }
+        check_segments(b)
+        let q = writer.doc.Block { kind: .Quote, raw: "", gap: "", text: "abcd", marks: [
+            writer.doc.Mark { from: 0, to: 2, kind: .Italic },
+            writer.doc.Mark { from: 1, to: 3, kind: .Italic },
+        ] }
+        check_segments(q)
+        let text = ""
+        for _ in 0..512 { text.push("abcdefgh ") }
+        let marks: Vec<writer.doc.Mark> = []
+        for i in 0..512 {
+            let kind: writer.doc.MarkKind = match i % 9 {
+                0 => .Bold, 1 => .Italic, 2 => .Strike, 3 => .Code, 4 => .Link,
+                5 => .Esc, 6 => .Lit, 7 => .Ins, _ => .Del,
+            }
+            marks.push(writer.doc.Mark { from: i * 4, to: i * 4 + 2048, kind })
+        }
+        check_segments(writer.doc.Block { kind: .Para, raw: "", gap: "", text, marks })
+    }
+}
+
 test "lines wrap at spaces and the caret follows" {
     provide { writer.layout.Ruler.Fixed } {
         let d = writer.doc.parse("+++\n+++\n\nword word word word word\n\n- item\n")

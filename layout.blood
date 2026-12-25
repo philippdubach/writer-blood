@@ -96,6 +96,56 @@ priv fn base_seg(kind: writer.doc.Kind) -> Seg {
     s
 }
 
+priv struct Active {
+    bold: u64 = 0
+    italic: bool = false
+    strike: u64 = 0
+    mono: u64 = 0
+    code: u64 = 0
+    link: u64 = 0
+    /// Active colour marks in their original order; the last one wins.
+    tones: Vec<(u64, Tone)> = []
+}
+
+priv fn Active.tone(mut a: Active, i: u64, tone: Tone, start: bool) {
+    if start {
+        a.tones.push((i, tone))
+        let k = a.tones.len() - 1
+        while k > 0 && a.tones[k - 1].0 > i {
+            let before = a.tones[k - 1]
+            a.tones[k - 1] = a.tones[k]
+            a.tones[k] = before
+            k -= 1
+        }
+    } else {
+        let k: u64 = 0
+        while k < a.tones.len() && a.tones[k].0 != i { k += 1 }
+        if k < a.tones.len() { let _ = (try a.tones.remove(k)).ok() }
+    }
+}
+
+priv fn Active.mark(mut a: Active, m: writer.doc.Mark, i: u64, start: bool) {
+    match m.kind {
+        .Bold => if start { a.bold += 1 } else { a.bold -= 1 }
+        .Italic => a.italic = !a.italic
+        .Strike => if start { a.strike += 1 } else { a.strike -= 1 }
+        .Code => {
+            if start { a.mono += 1; a.code += 1 } else { a.mono -= 1; a.code -= 1 }
+        }
+        .Link => if start { a.link += 1 } else { a.link -= 1 }
+        .Lit => {
+            if start { a.mono += 1 } else { a.mono -= 1 }
+            a.tone(i, .Source, start)
+        }
+        .Ins => a.tone(i, .Added, start)
+        .Del => {
+            if start { a.strike += 1 } else { a.strike -= 1 }
+            a.tone(i, .Removed, start)
+        }
+        .Esc => {}
+    }
+}
+
 /// Cuts the text where a style starts or ends.
 fn segments(b: writer.doc.Block) -> Vec<Seg> {
     let base = base_seg(b.kind)
@@ -107,33 +157,41 @@ fn segments(b: writer.doc.Block) -> Vec<Seg> {
         return [base]
     }
     let cuts: Vec<u64> = [0, n]
-    for m in b.marks { if !(m.kind is .Esc) { cuts.push(m.from); cuts.push(m.to) } }
+    // Position, original mark index, and whether the mark starts there.
+    let events: Vec<(u64, u64, bool)> = []
+    for i in 0..b.marks.len() {
+        let m = b.marks[i]
+        if m.kind is .Esc { continue }
+        cuts.push(m.from)
+        cuts.push(m.to)
+        if m.from < m.to {
+            events.push((m.from, i, true))
+            events.push((m.to, i, false))
+        }
+    }
     cuts.sort()
+    events.sort_by({ x, y => x.0.cmp(y.0) })
+    let active = Active {}
+    let event: u64 = 0
     let out: Vec<Seg> = []
     for i in 1..cuts.len() {
         let from = cuts[i - 1]
         let to = cuts[i]
         if to <= from { continue }
+        while event < events.len() && events[event].0 <= from {
+            active.mark(b.marks[events[event].1], events[event].1, events[event].2)
+            event += 1
+        }
         let s = base
         s.from = from
         s.to = to
-        let bold = base.face == SERIF_BOLD || base.face == SERIF_BOLD_ITALIC
-        let italic = base.face == SERIF_ITALIC || base.face == SERIF_BOLD_ITALIC
-        let mono = base.face == MONO
-        for m in b.marks {
-            if m.from > from || m.to < to { continue }
-            match m.kind {
-                .Bold => bold = true
-                .Italic => italic = !italic
-                .Strike => s.strike = true
-                .Code => { mono = true; s.chip = true }
-                .Link => s.link = true
-                .Lit => { mono = true; s.tone = .Source }
-                .Ins => s.tone = .Added
-                .Del => { s.tone = .Removed; s.strike = true }
-                .Esc => {}
-            }
-        }
+        let bold = base.face == SERIF_BOLD || base.face == SERIF_BOLD_ITALIC || active.bold > 0
+        let italic = (base.face == SERIF_ITALIC || base.face == SERIF_BOLD_ITALIC) != active.italic
+        let mono = base.face == MONO || active.mono > 0
+        s.strike = base.strike || active.strike > 0
+        s.chip = base.chip || active.code > 0
+        s.link = base.link || active.link > 0
+        if active.tones.len() > 0 { s.tone = active.tones[active.tones.len() - 1].1 }
         if mono { s.face = MONO; if !(base.face == MONO) { s.size = base.size * 0.82 } }
         else { s.face = if bold && italic { SERIF_BOLD_ITALIC } else if bold { SERIF_BOLD } else if italic { SERIF_ITALIC } else { SERIF } }
         out.push(s)

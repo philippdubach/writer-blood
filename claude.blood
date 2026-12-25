@@ -79,51 +79,92 @@ pub fn list_of(v: std.json.Value, path: str) -> Vec<std.json.Value> {
 
 pub fn json(text: str) -> std.json.Value { std.json.decode<std.json.Value>(text) ?? std.json.Value.Null }
 
-/// Reads as much of the event stream as has arrived.
-pub fn answer(raw: str) -> Answer {
+/// An event stream decoded so far. Complete lines are consumed only once.
+pub struct Stream {
+    pub answer: Answer = Answer {}
+    pending: str = ""
+    /// 0 until the first text, 1 for events, 2 for one JSON error.
+    mode: u8 = 0
+    usage_in: f64 = 0.0
+    usage_made: f64 = 0.0
+    usage_read: f64 = 0.0
+    usage_out: f64 = 0.0
+}
+
+priv fn error_answer(raw: str) -> Answer {
     let a = Answer {}
-    if raw.trim().starts_with("{") {
-        // An error that came instead of a stream.
-        let v = json(raw)
-        let kind = text_of(v, "error.type")
-        a.error = if kind == "authentication_error" { "Anthropic did not accept the API key. Check it in Settings." }
-            else if kind == "rate_limit_error" { "Rate limited by Anthropic. Wait a moment and try again." }
-            else { "Anthropic answered: ${text_of(v, "error.message")}" }
-        return a
+    let v = json(raw)
+    let kind = text_of(v, "error.type")
+    a.error = if kind == "authentication_error" { "Anthropic did not accept the API key. Check it in Settings." }
+        else if kind == "rate_limit_error" { "Rate limited by Anthropic. Wait a moment and try again." }
+        else { "Anthropic answered: ${text_of(v, "error.message")}" }
+    a
+}
+
+priv fn Stream.event(mut s: Stream, line: str) {
+    if !line.starts_with("data: ") { return }
+    let v = json(line[6..line.len()])
+    match text_of(v, "type") {
+        "message_start" => {
+            s.answer.model = text_of(v, "message.model")
+            s.usage_in = number_of(v, "message.usage.input_tokens")
+            s.usage_made = number_of(v, "message.usage.cache_creation_input_tokens")
+            s.usage_read = number_of(v, "message.usage.cache_read_input_tokens")
+        }
+        "content_block_start" => { if text_of(v, "content_block.type") == "thinking" { s.answer.thinking = true } }
+        "content_block_delta" => { if text_of(v, "delta.type") == "text_delta" { s.answer.text.push(text_of(v, "delta.text")) } }
+        "message_delta" => {
+            s.usage_out = number_of(v, "usage.output_tokens")
+            match text_of(v, "delta.stop_reason") {
+                "refusal" => s.answer.error = "The model declined this request."
+                "max_tokens" => s.answer.error = "The answer was cut off at the token limit."
+                _ => {}
+            }
+        }
+        "message_stop" => s.answer.done = true
+        "error" => s.answer.error = "Anthropic answered: ${text_of(v, "error.message")}"
+        _ => {}
     }
-    let usage_in: f64 = 0.0
-    let usage_made: f64 = 0.0
-    let usage_read: f64 = 0.0
-    let usage_out: f64 = 0.0
-    for line in raw.split("\n") {
-        if !line.starts_with("data: ") { continue }
-        let v = json(line[6..line.len()])
-        match text_of(v, "type") {
-            "message_start" => {
-                a.model = text_of(v, "message.model")
-                usage_in = number_of(v, "message.usage.input_tokens")
-                usage_made = number_of(v, "message.usage.cache_creation_input_tokens")
-                usage_read = number_of(v, "message.usage.cache_read_input_tokens")
-            }
-            "content_block_start" => { if text_of(v, "content_block.type") == "thinking" { a.thinking = true } }
-            "content_block_delta" => { if text_of(v, "delta.type") == "text_delta" { a.text.push(text_of(v, "delta.text")) } }
-            "message_delta" => {
-                usage_out = number_of(v, "usage.output_tokens")
-                match text_of(v, "delta.stop_reason") {
-                    "refusal" => a.error = "The model declined this request."
-                    "max_tokens" => a.error = "The answer was cut off at the token limit."
-                    _ => {}
-                }
-            }
-            "message_stop" => a.done = true
-            "error" => a.error = "Anthropic answered: ${text_of(v, "error.message")}"
-            _ => {}
+}
+
+priv fn Stream.price(mut s: Stream) {
+    for m in models() {
+        if m.id == s.answer.model { s.answer.dollars = (s.usage_in * m.input + s.usage_made * m.input * 1.25 + s.usage_read * m.read + s.usage_out * m.output) / 1000000.0 }
+    }
+}
+
+/// Adds new bytes. At `finished`, a last line without a newline is consumed too.
+pub fn Stream.push(mut s: Stream, raw: str, finished: bool) {
+    s.pending.push(raw)
+    if s.mode == 0 {
+        let start = s.pending.trim()
+        if start == "" && !finished { return }
+        s.mode = if start.starts_with("{") { 2 } else { 1 }
+    }
+    if s.mode == 2 {
+        if finished { s.answer = error_answer(s.pending); s.pending = "" }
+        return
+    }
+    let pending = std.mem.take(mut s.pending)
+    let from: u64 = 0
+    for i in 0..pending.len() {
+        if pending.byte(i) == '\n' {
+            s.event(pending[from..i].clone())
+            from = i + 1
         }
     }
-    for m in models() {
-        if m.id == a.model { a.dollars = (usage_in * m.input + usage_made * m.input * 1.25 + usage_read * m.read + usage_out * m.output) / 1000000.0 }
-    }
-    a
+    if from == 0 { s.pending = move pending } else { s.pending = pending[from..].clone() }
+    if finished && s.pending != "" { s.event(std.mem.take(mut s.pending)) }
+    s.price()
+}
+
+/// Reads as much of the event stream as has arrived.
+pub fn answer(raw: str) -> Answer {
+    if raw.trim().starts_with("{") { return error_answer(raw) }
+    let s = Stream { mode: 1 }
+    for line in raw.split("\n") { s.event(line) }
+    s.price()
+    s.answer
 }
 
 /// The instructions for a task (`check` or `rewrite`) from the settings folder, "" when there are none.

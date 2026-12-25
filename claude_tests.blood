@@ -12,6 +12,26 @@ test "a stream is read as it arrives" {
     assert c.error.contains("API key")
 }
 
+test "incremental stream parsing matches full parsing" {
+    let raw = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1000,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":30}}}\n\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"thinking\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\\n\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":500}}\n\ndata: {\"type\":\"message_stop\"}"
+    let want = writer.claude.answer(raw)
+    for at in 0..raw.len() + 1 {
+        let s = writer.claude.Stream {}
+        s.push(raw[0..at], false)
+        s.push(raw[at..raw.len()], true)
+        assert s.answer == want
+    }
+    let one = writer.claude.Stream {}
+    for i in 0..raw.len() { one.push(raw[i..i + 1], false) }
+    one.push("", true)
+    assert one.answer == want
+    let problem = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"no\"}}"
+    let e = writer.claude.Stream {}
+    for i in 0..problem.len() { e.push(problem[i..i + 1], false) }
+    e.push("", true)
+    assert e.answer == writer.claude.answer(problem)
+}
+
 test "a request is valid JSON" {
     let t = writer.claude.body("m", "high", "be \"brief\"", [writer.claude.Turn { mine: true, parts: ["a\nb"] }])
     let v = writer.claude.json(t)

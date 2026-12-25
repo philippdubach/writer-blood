@@ -86,6 +86,9 @@ pub enum PicState { Want, Loading, Ready, Missing }
 
 pub struct Pic { pub name: str, pub w: f32, pub h: f32, pub state: PicState, pub id: u64 = 0 }
 
+/// The bytes and decoded events already consumed for one job.
+pub struct JobStream { pub at: u64 = 0, pub parsed: writer.claude.Stream = writer.claude.Stream {} }
+
 /// A suggestion with its place on the page.
 pub struct Mark {
     pub block: u64, pub from: u64, pub to: u64
@@ -177,6 +180,7 @@ pub struct App {
     pub jobs: Vec<writer.jobs.Job> = []
     pub job_no: u64 = 0
     pub ticking: bool = false
+    pub streams: std.Map<str, JobStream> = std.Map.new()
 
     pub pics: Vec<Pic> = []
     pub sizes: std.json.Value = std.json.Value.Null

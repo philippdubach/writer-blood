@@ -20,7 +20,7 @@ fn App.start_program(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, fo
 
 /// Stops the jobs of a kind; their answers are dropped.
 fn App.stop(mut a: App, kind: writer.jobs.Kind) needs { std.sys.Process } {
-    for j in a.jobs { if j.kind == kind { j.stop() } }
+    for j in a.jobs { if j.kind == kind { j.stop(); let _ = a.streams.remove(j.base) } }
     a.jobs = [j.clone() for j in a.jobs if j.kind != kind]
 }
 
@@ -114,6 +114,29 @@ fn App.done(mut a: App, mut c: ui.Cmds<Msg>, j: writer.jobs.Job) needs { std.sys
 
 /// The start of the name that the next job's files will have.
 fn App.next_base(a: App) -> str { "${a.dir}/${a.job_no + 1}" }
+
+/// Reads bytes after `from`. A split UTF-8 character is retried on the next call.
+priv fn read_new(path: str, from: u64) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd) ?? return .None
+    if size <= from { return .Some(("", from)) }
+    let bytes = std.bytes.Bytes.with_capacity(size - from)
+    let n = std.sys.Fs.read_at(fd, from, size - from, mut bytes) ?? return .None
+    let text = bytes.to_str() ?? return .None
+    .Some((text, from + n))
+}
+
+fn App.stream_answer(mut a: App, base: str, finished: bool) -> writer.claude.Answer needs { std.sys.Fs } {
+    let state = a.streams.remove(base) ?? JobStream {}
+    if read_new("${base}.stream", state.at) is .Some((raw, at)) {
+        state.at = at
+        if raw != "" || finished { state.parsed.push(raw, finished) }
+    } else if finished { state.parsed.push("", true) }
+    let got = state.parsed.answer.clone()
+    if !finished { a.streams.insert(base.clone(), move state) }
+    got
+}
 
 fn App.put_file(a: App, path: str, text: str) needs { std.sys.Fs } {
     std.sys.Fs.make_dir_all(a.dir) ?? return
@@ -383,7 +406,7 @@ priv fn cents(d: f64) -> str {
 }
 
 fn App.show_check(mut a: App, j: writer.jobs.Job, finished: bool) needs { std.sys.Fs } {
-    let got = writer.claude.answer(std.sys.Fs.read_text("${j.base}.stream") ?? "")
+    let got = a.stream_answer(j.base, finished)
     let r = writer.claude.report(got.text, finished)
     // Keep the earlier suggestions and replace this run's with what has arrived so far.
     let keep: Vec<writer.claude.Issue> = []
@@ -481,7 +504,7 @@ pub fn bare(text: str) -> str {
 }
 
 fn App.show_rewrite(mut a: App, j: writer.jobs.Job, finished: bool) needs { std.sys.Fs, writer.layout.Ruler } {
-    let got = writer.claude.answer(std.sys.Fs.read_text("${j.base}.stream") ?? "")
+    let got = a.stream_answer(j.base, finished)
     if got.text != "" && !finished { a.note = "Writing…"; a.lay_diff(got.text, []) }
     else if got.thinking && !finished { a.note = "${writer.claude.model_name(a.settings.model)} is thinking…" }
     if !finished { return }

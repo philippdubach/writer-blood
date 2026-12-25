@@ -15,13 +15,16 @@ measurement or a design decision first.
 6. Startup sweeps stale `writer-blood-*` folders in `TMPDIR`, except the current one.
 7. Publish `state()` runs one `git status` and one `git diff --numstat` for all saved
    files, instead of two git calls per file.
+8. Each job has a `JobStream`. `read_new` uses `Fs.read_at`, and `claude.Stream` consumes
+   only new complete lines. `show_check` still re-runs `claude.report`. Benchmark with
+   2,000 deltas over 24 ticks: 13.98 ms before, 0.98 ms after, and 11.68 ms for the
+   same-run full control. The test checks every two-part split and one-byte chunks.
+9. `segments()` sweeps sorted start and end events instead of scanning all marks for every
+   cut. Original mark order still decides italic parity and the winning tone. Equivalence
+   tests cover every mark kind, nested italics, and 512 overlapping marks. Benchmark with
+   512 marks: 704 µs before and 47.3 µs after.
 
 ## Deferred
 
-8. Incremental stream parsing in `App.tick` / `show_check`. `show_check` re-runs
-   `claude.report` on the accumulated text each tick, so the stream decode is not the
-   dominant cost. Needs a per-job accumulated `Answer` and a measured baseline first.
-9. `segments()` is O(cuts x marks). Marks are few in practice and the italic toggle
-   depends on mark order. Needs a many-mark measurement first.
 10. Temp-dir name uses wall-clock nanoseconds only. No pid or random API was found in
     the Blood std. Collision risk is negligible; revisit if the std adds one.
