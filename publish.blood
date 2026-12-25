@@ -1,0 +1,169 @@
+/// Pulling and publishing the blog with git. The rules are writer-app's: only files this editor
+/// saved are committed, only its own commits are pushed, and nothing goes out while the branch
+/// holds an unpushed commit from somewhere else. Runs in the background copy of the program.
+namespace writer.publish
+
+@derive(std.Json, Eq, Show)
+pub struct Change { file: str, title: str, added: i64 = 0, removed: i64 = 0, fresh: bool = false, draft: bool = false }
+
+@derive(std.Json, Eq, Show)
+pub struct State {
+    branch: str = ""
+    upstream: str = ""
+    remote: str = ""
+    files: Vec<Change> = []
+    /// Commits made here that wait to be pushed, and commits made elsewhere.
+    waiting: i64 = 0
+    foreign: i64 = 0
+    error: str = ""
+    pushed: i64 = 0
+    commit: str = ""
+}
+
+@derive(std.Json)
+pub struct Order { files: Vec<str>, message: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Pull { state: str = "", message: str = "", commits: i64 = 0 }
+
+pub struct Ran { ok: bool, out: str, err: str }
+
+pub const PATHS: str = "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+/// Runs git in the blog's folder; it never asks for a password and answers in English.
+fn git(blog: str, args: [str]) -> Ran needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/env")
+    for a in [PATHS, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "git", "-C"] { std.sys.arg(mut c, a) }
+    std.sys.arg(mut c, blog)
+    for a in args { std.sys.arg(mut c, a) }
+    c.timeout_ns = 120_000_000_000
+    try {
+        let o = std.sys.Process.run_status(c)?
+        let ok = match o.status { .Code { code } => code == 0, _ => false }
+        Ran { ok, out: o.stdout.trim().clone(), err: o.stderr.trim().clone() }
+    } catch { _ => Ran { ok: false, out: "", err: "git did not answer in time" } }
+}
+
+/// The first useful line of what git said.
+pub fn reason(text: str) -> str {
+    for line in text.lines() {
+        let l = line.trim().clone()
+        for p in ["fatal: ", "error: ", "remote: "] { if l.starts_with(p) { l = l[p.len()..l.len()].clone() } }
+        if l != "" && !l.starts_with("hint") && !l.starts_with("Please") && !l.starts_with("Aborting") {
+            return if l.len() > 300 { l[0..l.floor_char_boundary(300)].clone() } else { l }
+        }
+    }
+    "git failed"
+}
+
+pub fn pull(blog: str) -> Pull needs { std.sys.Process } {
+    if !git(blog, ["rev-parse", "--abbrev-ref", "@{u}"]).ok {
+        let branch = git(blog, ["rev-parse", "--abbrev-ref", "HEAD"]).out
+        return Pull { state: "local", message: if branch == "HEAD" { "no branch is checked out" } else { "the branch \"$branch\" exists only on this Mac" } }
+    }
+    let before = git(blog, ["rev-parse", "HEAD"]).out
+    let r = git(blog, ["pull", "--ff-only", "--no-rebase", "--quiet"])
+    if !r.ok { return Pull { state: "failed", message: reason(r.err) } }
+    let after = git(blog, ["rev-parse", "HEAD"]).out
+    if before == after { return Pull { state: "current" } }
+    Pull { state: "updated", commits: std.num.parse_i64(git(blog, ["rev-list", "--count", "$before..$after"]).out) ?? 0 }
+}
+
+/// `https://name@host/path` to `host`.
+pub fn host_of(url: str) -> str {
+    let s = url.clone()
+    let i = s.find("://") ?? s.len()
+    if i < s.len() { s = s[i + 3..s.len()].clone() }
+    let k = s.find("@") ?? s.len()
+    if k < s.len() { s = s[k + 1..s.len()].clone() }
+    for k in 0..s.len() { if s.byte(k) == '/' || s.byte(k) == ':' { return s[0..k].clone() } }
+    s
+}
+
+pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
+    let s = State { branch: git(blog, ["rev-parse", "--abbrev-ref", "HEAD"]).out }
+    let up = git(blog, ["rev-parse", "--abbrev-ref", "@{u}"])
+    if up.ok {
+        s.upstream = up.out.clone()
+        s.remote = host_of(git(blog, ["remote", "get-url", up.out.split("/")[0].clone()]).out)
+    }
+    let saved = writer.posts.saved_list(blog)
+    for file in saved.files {
+        let path = "content/posts/$file"
+        let status = git(blog, ["status", "--porcelain", "--", path.clone()]).out
+        // Committed or taken back since: nothing left to publish.
+        if status == "" { continue }
+        let c = Change { file: file.clone(), title: file.clone(), fresh: status.starts_with("??") }
+        if !c.fresh {
+            let n = git(blog, ["diff", "--numstat", "HEAD", "--", path.clone()]).out.split("\t")
+            if n.len() >= 2 { c.added = std.num.parse_i64(n[0]) ?? 0; c.removed = std.num.parse_i64(n[1]) ?? 0 }
+        }
+        let text = writer.posts.read(blog, file) ?? ""
+        let title = writer.posts.front_value(text, "title")
+        if title != "" { c.title = title }
+        c.draft = writer.posts.front_value(text, "draft") == "true"
+        s.files.push(move c)
+    }
+    let ahead: Vec<str> = []
+    if up.ok { for l in git(blog, ["rev-list", "@{u}..HEAD"]).out.lines() { if l != "" { ahead.push(l.clone()) } } }
+    let mine: Vec<str> = [c.clone() for c in saved.commits if ahead.contains(c)]
+    if mine.len() != saved.commits.len() || s.files.len() != saved.files.len() {
+        writer.posts.keep_saved(blog, writer.posts.Saved { files: [c.file.clone() for c in s.files], commits: mine.clone() })
+    }
+    s.waiting = mine.len().to_i64()
+    s.foreign = ahead.len().to_i64() - s.waiting
+    s
+}
+
+fn refuse(move s: State, why: str) -> State { s.error = why.clone(); s }
+
+/// Commits the chosen files and pushes. The answer's `error` says why it stopped.
+pub fn publish(blog: str, order: Order) -> State needs { std.sys.Process, std.sys.Fs } {
+    let s = state(blog)
+    if s.upstream == "" { let why = "The branch \"${s.branch}\" has no remote branch to push to."; return refuse(move s, why) }
+    let p = pull(blog)
+    if p.state == "failed" || p.state == "local" { return refuse(move s, "Could not pull from the remote first: ${p.message}") }
+    s = state(blog)
+    if s.foreign > 0 { let why = "The branch has ${s.foreign} unpushed commit(s) that this editor did not make. Push or remove them yourself first; nothing was committed or pushed."; return refuse(move s, why) }
+    let paths: Vec<str> = []
+    let done: Vec<str> = []
+    for f in s.files {
+        if !order.files.contains(f.file) { continue }
+        paths.push("content/posts/${f.file}")
+        done.push(f.file.clone())
+        if f.fresh {
+            let r = git(blog, ["add", "--", "content/posts/${f.file}"])
+            if !r.ok { let why = reason(r.err); return refuse(move s, why) }
+        }
+    }
+    let commit = ""
+    if paths.len() > 0 {
+        let message = order.message.trim().clone()
+        if message.len() < 3 || message.len() > 200 { return refuse(move s, "Write a commit message of 3 to 200 characters.") }
+        let args: Vec<str> = ["commit", "--only", "-m", message, "--"]
+        for q in paths { args.push(q.clone()) }
+        let r = git(blog, args)
+        if !r.ok { let why = "Commit failed: ${reason(if r.err != "" { r.err } else { r.out })}"; return refuse(move s, why) }
+        commit = git(blog, ["rev-parse", "HEAD"]).out
+        let saved = writer.posts.saved_list(blog)
+        saved.commits.push(commit.clone())
+        let left: Vec<str> = [f.clone() for f in saved.files if !done.contains(f)]
+        saved.files = move left
+        writer.posts.keep_saved(blog, saved)
+    }
+    s = state(blog)
+    if s.foreign > 0 { return refuse(move s, "Another commit appeared on the branch; nothing was pushed.") }
+    if s.waiting == 0 { return refuse(move s, "Nothing to push.") }
+    let cut = s.upstream.find("/") ?? 0
+    let to = s.upstream[cut + 1..s.upstream.len()].clone()
+    let r = git(blog, ["push", s.upstream[0..cut].clone(), "HEAD:refs/heads/$to"])
+    if !r.ok { let why = "The commit is made, but the push failed: ${reason(r.err)}. Press Publish again to retry the push."; return refuse(move s, why) }
+    let count = s.waiting
+    let saved = writer.posts.saved_list(blog)
+    saved.commits = []
+    writer.posts.keep_saved(blog, saved)
+    s = state(blog)
+    s.pushed = count
+    s.commit = if commit.len() > 8 { commit[0..8].clone() } else { commit }
+    s
+}

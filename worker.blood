@@ -1,0 +1,223 @@
+/// The second copy of the program, `writer --job NAME ..`: slow work done apart from the window.
+/// Its answer goes to standard output, which the window reads when the job has ended.
+namespace writer.worker
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? return }
+
+fn nth(args: Vec<str>, i: u64) -> str { if i < args.len() { args[i].clone() } else { "" } }
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    match nth(args, 0) {
+        "pull" => say(std.json.encode(writer.publish.pull(nth(args, 1))))
+        "state" => say(std.json.encode(writer.publish.state(nth(args, 1))))
+        "publish" => {
+            let text = std.sys.Fs.read_text(nth(args, 2)) ?? "{}"
+            let order = std.json.decode<writer.publish.Order>(text) ?? return 1
+            say(std.json.encode(writer.publish.publish(nth(args, 1), order)))
+        }
+        "keys" => say("${if key("anthropic", "ANTHROPIC_API_KEY") != "" { "1" } else { "0" }}${if key("pangram", "PANGRAM_API_KEY") != "" { "1" } else { "0" }}")
+        "claude" => return claude(nth(args, 1), nth(args, 2))
+        "detect" => say(detect(nth(args, 1), nth(args, 2)))
+        "picture" => return picture(nth(args, 1), nth(args, 2), nth(args, 3), std.num.parse_u64(nth(args, 4)) ?? 1200)
+        _ => return 2
+    }
+    0
+}
+
+// --- Keys and curl ---
+
+/// A key from the environment, or from the Keychain, where writer-app keeps it. `security` reads it,
+/// so macOS asks nothing: that program stored it.
+fn key(name: str, variable: str) -> str needs { std.sys.Process, std.sys.Env } {
+    let set = std.sys.Env.var(variable) ?? ""
+    if set != "" { return set }
+    let c = std.sys.command("/usr/bin/security")
+    for a in ["find-generic-password", "-a", std.sys.Env.var("USER") ?? "", "-s", "post-editor-$name-api-key", "-w"] { std.sys.arg(mut c, a) }
+    try {
+        let o = std.sys.Process.run_status(c)?
+        match o.status { .Code { code } => if code == 0 { o.stdout.trim().clone() } else { "" }, _ => "" }
+    } catch { _ => "" }
+}
+
+/// Runs curl. The headers go in through its standard input, so no key shows in a list of processes.
+fn curl(args: [str], headers: [str]) -> (bool, str) needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "-K", "-"] { std.sys.arg(mut c, a) }
+    for a in args { std.sys.arg(mut c, a) }
+    let config = ""
+    for h in headers { config.push("header = ${std.json.encode(h)}\n") }
+    try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+        let fed = try { child.write_all(config)?; true } catch { _ => false }
+        child.close_stdin()
+        let _ = fed
+        let o = child.close()?
+        let ok = match o.status { .Code { code } => code == 0, _ => false }
+        (ok, if ok { o.stdout.clone() } else { o.stderr.trim().clone() })
+    } catch { _ => (false, "curl did not run") }
+}
+
+/// Sends the request in the file `body` and writes the answer to `out` as it arrives.
+fn claude(body: str, out: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let k = key("anthropic", "ANTHROPIC_API_KEY")
+    if k == "" { say("No API key yet. Add one in Settings."); return 1 }
+    let url = std.sys.Env.var("WRITER_CLAUDE_URL") ?? "https://api.anthropic.com/v1/messages"
+    let (ok, text) = curl(["-N", "-m", "900", "--data-binary", "@$body", "-o", out.clone(), url],
+        ["x-api-key: $k", "anthropic-version: 2023-06-01", "anthropic-beta: server-side-fallback-2026-07-01", "content-type: application/json"])
+    if !ok { say("Anthropic cannot be reached: $text"); return 1 }
+    0
+}
+
+// --- Pangram ---
+
+@derive(std.Json, Eq, Show)
+pub struct Unit { id: u64, text: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Flag { id: u64, kind: str, label: str, confidence: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Verdict {
+    error: str = ""
+    headline: str = ""
+    prediction: str = ""
+    ai: f64 = 0.0
+    assisted: f64 = 0.0
+    human: f64 = 0.0
+    version: str = ""
+    flagged: Vec<Flag> = []
+}
+
+fn wrong(why: str) -> str { std.json.encode(Verdict { error: why.clone() }) }
+
+fn chars(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len() { if s.is_char_boundary(i) { n += 1 } }; n }
+
+/// The newest numbered text model in Pangram's list, or `default`.
+pub fn newest(names: Vec<str>) -> str {
+    let best = "default"
+    let top: f64 = -1.0
+    for n in names {
+        if !n.starts_with("pangram-") { continue }
+        let parts = n[8..n.len()].clone().split(".")
+        if parts.len() > 2 { continue }
+        let major = std.num.parse_u64(parts[0]) ?? continue
+        let minor = if parts.len() == 2 { (std.num.parse_u64(parts[1]) ?? continue) + 1 } else { 0 }
+        let rank = major.to_f64() * 1000.0 + minor.to_f64()
+        if rank > top { top = rank; best = n.clone() }
+    }
+    best
+}
+
+fn label_kind(label: str) -> str {
+    let l = std.text.lower(label)
+    if l.contains("human") { "human" } else if l.contains("assist") { "assisted" } else { "ai" }
+}
+
+/// `file` holds the paragraphs as JSON. `mode` "models" only asks for the list of models, which is free.
+fn detect(file: str, mode: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let k = key("pangram", "PANGRAM_API_KEY")
+    if k == "" { return wrong("Add a Pangram API key in Settings first.") }
+    let api = std.sys.Env.var("PANGRAM_API_URL") ?? "https://text.external-api.pangram.com"
+    let head = ["x-api-key: $k", "content-type: application/json"]
+    let (_, list) = curl(["-m", "30", "$api/models"], head)
+    let names: Vec<str> = []
+    for m in writer.claude.list_of(writer.claude.json(list), "models") { if m is .Str { value } { names.push(value.clone()) } }
+    let model = newest(names)
+    if mode == "models" { return std.json.encode(Verdict { version: model }) }
+    let units = std.json.decode<Vec<Unit>>(std.sys.Fs.read_text(file) ?? "[]") ?? return wrong("The post has no text to check.")
+    let text = ""
+    let spans: Vec<(u64, u64, u64)> = []
+    let at: u64 = 0
+    for u in units {
+        let t = squeeze(u.text)
+        if t == "" { continue }
+        if text != "" { text.push("\n\n"); at += 2 }
+        let n = chars(t)
+        spans.push((u.id, at, at + n))
+        text.push(t)
+        at += n
+    }
+    if text == "" { return wrong("The post has no text to check.") }
+    std.sys.Fs.write("$file.send", std.bytes.of_str("{\"text\":${std.json.encode(text)},\"model\":${std.json.encode(model)},\"public_dashboard_link\":false}")) ?? return wrong("The text could not be written")
+    let (ok, started) = curl(["-m", "30", "--data-binary", "@$file.send", "$api/task"], head)
+    let task = writer.claude.text_of(writer.claude.json(started), "task_id")
+    if !ok || task == "" { return wrong(if ok { complaint(started) } else { "Pangram cannot be reached: $started" }) }
+    for _ in 0..120 {
+        std.sys.Clock.sleep(std.time.millis(1500))
+        let (_, raw) = curl(["-m", "30", "$api/task/$task"], head)
+        let v = writer.claude.json(raw)
+        let stage = writer.claude.text_of(v, "stage")
+        if stage == "STAGE_FAILED" { return wrong("Pangram could not check the text: ${writer.claude.text_of(v, "headline")}") }
+        if stage == "STAGE_SUCCESS" { return std.json.encode(verdict(v, spans)) }
+    }
+    wrong("Pangram did not answer in time. Try again.")
+}
+
+fn complaint(raw: str) -> str {
+    let v = writer.claude.json(raw)
+    for k in ["error", "message", "detail"] { let t = writer.claude.text_of(v, k); if t != "" { return "Pangram refused the request: $t" } }
+    "Pangram did not start the check."
+}
+
+fn squeeze(s: str) -> str {
+    let out = ""
+    for w in s.replace("\n", " ").split(" ") { if w != "" { if out != "" { out.push(" ") }; out.push(w) } }
+    out
+}
+
+/// Pangram's windows are character ranges; a paragraph takes the window that covers most of it.
+pub fn verdict(v: std.json.Value, spans: Vec<(u64, u64, u64)>) -> Verdict {
+    let r = Verdict {
+        headline: writer.claude.text_of(v, "headline"), prediction: writer.claude.text_of(v, "prediction")
+        ai: writer.claude.number_of(v, "fraction_ai"), assisted: writer.claude.number_of(v, "fraction_ai_assisted"), human: writer.claude.number_of(v, "fraction_human")
+        version: writer.claude.text_of(v, "version")
+    }
+    let windows = writer.claude.list_of(v, "windows")
+    for (id, from, to) in spans {
+        let most: f64 = 0.0
+        let best: u64 = windows.len()
+        for i in 0..windows.len() {
+            let a = std.f64.max(from.to_f64(), writer.claude.number_of(windows[i], "start_index"))
+            let b = std.f64.min(to.to_f64(), writer.claude.number_of(windows[i], "end_index"))
+            if b - a > most { most = b - a; best = i }
+        }
+        if best == windows.len() { continue }
+        let label = writer.claude.text_of(windows[best], "label")
+        let kind = label_kind(label)
+        if kind != "human" { r.flagged.push(Flag { id, kind, label, confidence: writer.claude.text_of(windows[best], "confidence") }) }
+    }
+    r
+}
+
+// --- Pictures ---
+
+/// Finds the picture `name` on this Mac or on the blog's image server, and writes it to `out` as
+/// width, height (four bytes each) and pixels, at most `wide` pixels across.
+fn picture(blog: str, name: str, out: str, wide: u64) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if name == "" || name.contains("..") || name.starts_with("/") || name.contains(" ") { return 1 }
+    let file = "$blog/tmp/preview/static/local-cdn/$name"
+    if !(std.sys.Fs.exists(file) ?? false) {
+        let dir = "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Caches/com.philippdubach.writer-blood"
+        std.sys.Fs.make_dir_all(dir) ?? return 1
+        file = "$dir/${name.replace("/", "_")}"
+        if !(std.sys.Fs.exists(file) ?? false) {
+            let (ok, _) = curl(["-f", "-m", "60", "-o", "$file.part", "https://static.philippdubach.com/cdn-cgi/image/width=1200,quality=80,format=auto/$name"], [])
+            if !ok { return 1 }
+            std.sys.Fs.rename("$file.part", file) ?? return 1
+        }
+    }
+    let bytes = std.sys.Fs.read(file) ?? return 1
+    let img = image.decode(bytes.view_of(), image.Caps.default()) ?? return 1
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    if w > wide {
+        h = h * wide / w
+        w = wide
+        img = image.resample(img, w.to_u32(), std.num.max<u64>(h, 1).to_u32(), .Lanczos) ?? return 1
+    }
+    let data: Vec<u8> = Vec.with_capacity(img.pixels.len() + 8)
+    for n in [img.w.to_u64(), img.h.to_u64()] { for s in 0..4 { data.push((n >> (8 * s) & 255).to_u8()) } }
+    data.push_bytes(img.pixels.view_of())
+    std.sys.Fs.write(out, data) ?? return 1
+    0
+}

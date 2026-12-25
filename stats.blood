@@ -1,0 +1,134 @@
+/// The numbers behind the word count: the same measures as writer-app.
+namespace writer.stats
+
+@derive(Eq, Show)
+pub struct Stats {
+    pub words: u64 = 0
+    pub characters: u64 = 0
+    pub sentences: u64 = 0
+    pub paragraphs: u64 = 0
+    /// Sentences of more than 30 words.
+    pub long: u64 = 0
+    pub per_sentence: f64 = 0.0
+    pub flesch: i64 = 0
+    /// Different words as a share of all words, in percent.
+    pub unique: u64 = 0
+}
+
+priv fn alpha(s: str, i: u64) -> bool {
+    let b = s.byte(i)
+    if b < 128 { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+    // Accented letters and other alphabets; not dashes, curly quotes and signs.
+    let c = std.text.decode_char(s, i).c.to_i64()
+    c >= 192 && c != 215 && c != 247 && !(c >= 8192 && c <= 12351)
+}
+
+priv fn inside(s: str, i: u64) -> bool {
+    let b = s.byte(i)
+    if b == '\'' || b == '.' || b == ',' || b == '%' || b == '-' { return true }
+    b == 226 && i + 2 < s.len() && s.byte(i + 1) == 128 && s.byte(i + 2) == 153
+}
+
+priv fn soft(b: u8) -> bool { b == 'l' || b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u' || b == 'y' }
+
+priv fn syllables(word: str) -> u64 {
+    let w = ""
+    for i in 0..word.len() { let b = word.byte(i); if b >= 'a' && b <= 'z' { w.push(word[i..i + 1]) } }
+    let n = w.len()
+    if n <= 3 { return 1 }
+    let end = n
+    if w.ends_with("es") && !soft(w.byte(n - 3)) { end = n - 2 }
+    else if w.ends_with("ed") { end = n - 2 }
+    else if w.ends_with("e") && !soft(w.byte(n - 2)) { end = n - 1 }
+    let count: u64 = 0
+    let run: u64 = 0
+    for i in 0..end {
+        let b = w.byte(i)
+        let vowel = (b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u' || b == 'y') && !(i == 0 && b == 'y')
+        if vowel { if run % 2 == 0 { count += 1 }; run += 1 } else { run = 0 }
+    }
+    if count == 0 { 1 } else { count }
+}
+
+pub fn measure(texts: Vec<str>) -> Stats {
+    let s = Stats {}
+    let seen: std.Map<str, bool> = std.Map.new()
+    let beats: u64 = 0
+    for raw in texts {
+        let t = raw.trim().clone()
+        if t == "" { continue }
+        s.paragraphs += 1
+        if s.characters > 0 { s.characters += 1 }
+        let ends: u64 = 0
+        let in_sentence: u64 = 0
+        let i: u64 = 0
+        while i < t.len() {
+            if alpha(t, i) {
+                let from = i
+                while i < t.len() && (alpha(t, i) || inside(t, i)) { let next = writer.edit.next_char(t, i); s.characters += 1; i = next }
+                let word = std.text.lower(t[from..i])
+                let tail = i
+                while word.ends_with(".") || word.ends_with(",") { word = word[0..word.len() - 1].clone(); tail -= 1 }
+                s.words += 1
+                in_sentence += 1
+                beats += syllables(word)
+                if !seen.contains(word) { seen.insert(move word, true) }
+                if tail < i && t.byte(tail) == '.' && (i == t.len() || t.byte(i) == ' ' || t.byte(i) == '\n' || t.byte(i) == '"' || t.byte(i) == ')') { ends += 1; if in_sentence > 30 { s.long += 1 }; in_sentence = 0 }
+                continue
+            }
+            let b = t.byte(i)
+            if (b == '.' || b == '!' || b == '?') && in_sentence > 0 { ends += 1; if in_sentence > 30 { s.long += 1 }; in_sentence = 0 }
+            s.characters += 1
+            i = writer.edit.next_char(t, i)
+        }
+        if in_sentence > 30 { s.long += 1 }
+        s.sentences += if ends == 0 { 1 } else { ends }
+    }
+    let n = if s.words == 0 { 1 } else { s.words }.to_f64()
+    s.per_sentence = s.words.to_f64() / (if s.sentences == 0 { 1 } else { s.sentences }).to_f64()
+    s.flesch = std.f64.round(206.835 - 1.015 * s.per_sentence - 84.6 * (beats.to_f64() / n)).to_i64()
+    s.unique = std.f64.round(100.0 * seen.len().to_f64() / n).to_u64()
+    s
+}
+
+/// The text the counts read: paragraphs, quotes and list items, without markup kept as source.
+pub fn texts(doc: writer.doc.Doc, from: writer.edit.Pos, to: writer.edit.Pos) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..doc.blocks.len() {
+        if i < from.block || i > to.block { continue }
+        let b = doc.blocks[i]
+        if !(b.kind is .Para | .Quote | .Bullet | .Number | .Line) { continue }
+        let lo = if i == from.block { from.at } else { 0 }
+        let hi = if i == to.block { to.at } else { b.text.len() }
+        if hi <= lo { continue }
+        let t = ""
+        let at = lo
+        for m in b.marks {
+            if !(m.kind is .Lit) || m.from < at || m.from >= hi { continue }
+            t.push(b.text[at..m.from])
+            t.push(" ")
+            at = if m.to < hi { m.to } else { hi }
+        }
+        t.push(b.text[at..hi])
+        out.push(move t)
+    }
+    out
+}
+
+pub fn level(f: i64) -> str {
+    if f >= 80 { "easy" } else if f >= 60 { "plain English" } else if f >= 50 { "fairly hard" } else if f >= 30 { "hard" } else { "very hard" }
+}
+
+pub fn duration(words: u64, per_minute: u64) -> str {
+    if words == 0 { return "0 s" }
+    if words < per_minute { let s = words * 60 / per_minute; return "${if s == 0 { 1 } else { s }} s" }
+    "${(words * 2 + per_minute) / (per_minute * 2)} min"
+}
+
+/// 12345 as 12,345.
+pub fn num(n: u64) -> str {
+    let t = "$n"
+    let out = ""
+    for i in 0..t.len() { if i > 0 && (t.len() - i) % 3 == 0 { out.push(",") }; out.push(t[i..i + 1]) }
+    out
+}

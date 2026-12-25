@@ -1,0 +1,385 @@
+/// Lines and positions of the text on screen. Core Text says how far each character stands from
+/// the start of its run; everything else (breaking lines, hit testing, the caret) is here.
+namespace writer.layout
+
+/// How text is measured: the window's fonts in the app, fixed widths in tests.
+pub service Ruler {
+    /// Fills `xs[k]` with the distance from the start of `text` to byte `stops[k]`.
+    fn stops(text: str, size: f32, face: u8, stops: Vec<u64>, mut xs: Vec<f32>) from {};
+    /// Ascent and descent of `face`.
+    fn metrics(size: f32, face: u8) -> (f32, f32) from {};
+}
+
+pub const SERIF: u8 = 16
+pub const SERIF_ITALIC: u8 = 17
+pub const SERIF_BOLD: u8 = 18
+pub const SERIF_BOLD_ITALIC: u8 = 19
+pub const SANS: u8 = 0
+pub const SANS_BOLD: u8 = 2
+pub const MONO: u8 = 4
+
+pub const BODY: f32 = 18.5
+/// Room between the title and the text, where the date stands.
+pub const UNDER_TITLE: f32 = 44.0
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Text, Heading, Muted, Link, Source, Added, Removed }
+
+/// A stretch of one font and colour.
+@derive(Copy, Eq, Show)
+pub struct Seg {
+    pub from: u64
+    pub to: u64
+    pub face: u8
+    pub size: f32
+    pub tone: Tone
+    pub link: bool = false
+    pub strike: bool = false
+    pub chip: bool = false
+    pub asc: f32 = 0.0
+    pub desc: f32 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Line { pub from: u64, pub to: u64, pub y: f32, pub base: f32, pub h: f32 }
+
+/// One laid-out block. Its text starts `x` right of the column and `top` below the block's top.
+pub struct Laid {
+    pub rev: u64 = 0
+    pub width: f32 = 0.0
+    pub kind: writer.doc.Kind = .Para
+    pub x: f32 = 0.0
+    pub top: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Space above, before the previous block's end.
+    pub before: f32 = 0.0
+    pub lines: Vec<Line> = []
+    pub segs: Vec<Seg> = []
+    /// Distance of each byte from the block's first, as if on one endless line.
+    pub pos: Vec<f32> = []
+    /// A picture whose source is hidden because the caret is elsewhere.
+    pub folded: bool = false
+    /// Height of the picture above the text of an image block.
+    pub art_h: f32 = 0.0
+    pub art_w: f32 = 0.0
+}
+
+/// The font size, line height and space above of a kind of block.
+priv fn measure_of(kind: writer.doc.Kind) -> (f32, f32, f32) {
+    match kind {
+        // The post's title, which is not part of the text.
+        .Head(0) => (39.0, 46.0, 0.0)
+        .Head(1) => (28.0, 36.0, 48.0)
+        .Head(2) => (23.0, 30.0, 46.0)
+        .Head(3) => (18.5, 26.0, 36.0)
+        .Head(_) => (17.0, 25.0, 30.0)
+        .Foot => (16.0, 25.0, 14.0)
+        .Code | .Table | .Math | .Html | .Short | .Image => (13.0, 20.0, 28.0)
+        .Rule => (13.0, 20.0, 30.0)
+        .Line => (13.0, 21.0, 0.0)
+        .Diff => (15.0, 23.0, 0.0)
+        _ => (BODY, 31.5, 26.0)
+    }
+}
+
+priv fn base_seg(kind: writer.doc.Kind) -> Seg {
+    let (size, _, _) = measure_of(kind)
+    let s = Seg { from: 0, to: 0, face: SERIF, size, tone: .Text }
+    match kind {
+        .Line => { s.face = MONO }
+        .Head(2) => { s.face = SERIF_BOLD_ITALIC; s.tone = .Heading }
+        .Head(_) => { s.face = SERIF_BOLD; s.tone = .Heading }
+        .Quote => { s.face = SERIF_ITALIC; s.tone = .Muted }
+        .Foot => s.tone = .Muted
+        _ => if kind.is_source() { s.face = MONO; s.tone = .Source }
+    }
+    s
+}
+
+/// Cuts the text where a style starts or ends.
+fn segments(b: writer.doc.Block) -> Vec<Seg> {
+    let base = base_seg(b.kind)
+    let n = b.text.len()
+    if b.kind is .Line {
+        base.to = n
+        let t = b.text
+        base.tone = if t.starts_with("#") || t.starts_with("[[") { .Heading } else if t.starts_with("{{<") || t.starts_with("+++") || t.starts_with("<") || t.starts_with("```") || t.starts_with("|") { .Muted } else { .Text }
+        return [base]
+    }
+    let cuts: Vec<u64> = [0, n]
+    for m in b.marks { if !(m.kind is .Esc) { cuts.push(m.from); cuts.push(m.to) } }
+    cuts.sort()
+    let out: Vec<Seg> = []
+    for i in 1..cuts.len() {
+        let from = cuts[i - 1]
+        let to = cuts[i]
+        if to <= from { continue }
+        let s = base
+        s.from = from
+        s.to = to
+        let bold = base.face == SERIF_BOLD || base.face == SERIF_BOLD_ITALIC
+        let italic = base.face == SERIF_ITALIC || base.face == SERIF_BOLD_ITALIC
+        let mono = base.face == MONO
+        for m in b.marks {
+            if m.from > from || m.to < to { continue }
+            match m.kind {
+                .Bold => bold = true
+                .Italic => italic = !italic
+                .Strike => s.strike = true
+                .Code => { mono = true; s.chip = true }
+                .Link => s.link = true
+                .Lit => { mono = true; s.tone = .Source }
+                .Ins => s.tone = .Added
+                .Del => { s.tone = .Removed; s.strike = true }
+                .Esc => {}
+            }
+        }
+        if mono { s.face = MONO; if !(base.face == MONO) { s.size = base.size * 0.82 } }
+        else { s.face = if bold && italic { SERIF_BOLD_ITALIC } else if bold { SERIF_BOLD } else if italic { SERIF_ITALIC } else { SERIF } }
+        out.push(s)
+    }
+    out
+}
+
+/// Whether the newline at `i` ends the line on the page too; a plain one is only a space.
+fn hard_break(b: writer.doc.Block, i: u64) -> bool {
+    if b.kind.is_source() || b.kind is .Diff { return true }
+    for m in b.marks { if m.kind is .Esc && m.from == i { return true } }
+    i >= 2 && b.text.byte(i - 1) == ' ' && b.text.byte(i - 2) == ' '
+}
+
+priv fn indent(b: writer.doc.Block) -> f32 {
+    match b.kind {
+        .Bullet | .Number => {
+            let deep: u64 = 0
+            while deep < b.pre.len() && b.pre.byte(deep) == ' ' { deep += 1 }
+            26.0 + 24.0 * (deep / 2).to_f32()
+        }
+        .Quote => 21.0
+        .Foot => 40.0
+        .Code | .Table | .Math | .Html | .Short | .Image => 14.0
+        _ => 0.0
+    }
+}
+
+/// Lays out `b` in a column `width` wide. `art` is the size of an image block's picture; its source
+/// shows below only when it is `open`, with the caret in it.
+pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>, open: bool) -> Laid needs { Ruler } {
+    let (size, line_h, before) = measure_of(b.kind)
+    let l = Laid { rev: b.rev, width, kind: b.kind, x: indent(b), segs: segments(b) }
+    l.before = match prev {
+        .None => 0.0
+        .Some(p) => {
+            if b.kind is .Line { 0.0 }
+            else if p is .Head(0) { UNDER_TITLE }
+            else if p.is_list() && b.kind.is_list() { 6.0 }
+            else if p is .Head(_) && !(b.kind is .Head(_)) { 15.0 }
+            else { before }
+        }
+    }
+    let boxed = b.kind.is_source() && !(b.kind is .Rule)
+    let pad: f32 = if boxed { 10.0 } else { 0.0 }
+    l.top = pad
+    if art is .Some((w, h)) {
+        let scale = if w > width { width / w } else { 1.0 }
+        l.art_w = w * scale
+        l.art_h = h * scale
+        l.top = l.art_h + 8.0
+    }
+    let n = b.text.len()
+    let room = width - l.x - pad
+    l.pos = Vec.filled<f32>(n + 1, 0.0)
+    let start: f32 = 0.0
+    for s in mut l.segs {
+        let (a, d) = Ruler.metrics(s.size, s.face)
+        s.asc = a
+        s.desc = d
+        let stops: Vec<u64> = []
+        for i in s.from + 1..s.to + 1 { if b.text.is_char_boundary(i) { stops.push(i - s.from) } }
+        let xs: Vec<f32> = Vec.filled<f32>(stops.len(), 0.0)
+        Ruler.stops(b.text[s.from..s.to].clone(), s.size, s.face, stops, mut xs)
+        let k: u64 = 0
+        let last: f32 = 0.0
+        for i in s.from + 1..s.to + 1 {
+            if k < stops.len() && stops[k] == i - s.from { last = xs[k]; k += 1 }
+            l.pos[i] = start + last
+        }
+        start = l.pos[s.to]
+    }
+    let (asc, desc) = Ruler.metrics(size, base_seg(b.kind).face)
+    let base = (line_h - asc - desc) / 2.0 + asc
+    let y: f32 = 0.0
+    let from: u64 = 0
+    loop {
+        // The last place a line may end, and the first character that no longer fits.
+        let i = from
+        let brk = from
+        let end = n
+        let next = n
+        let done = true
+        while i < n {
+            let c = b.text.byte(i)
+            if c == '\n' && hard_break(b, i) { end = i; next = i + 1; done = false; break }
+            if c == ' ' || c == '\n' { brk = i + 1 }
+            else if l.pos[i + 1] - l.pos[from] > room {
+                end = if brk > from { brk } else { if i > from { b.text.floor_char_boundary(i) } else { i + 1 } }
+                while end < n && !b.text.is_char_boundary(end) { end += 1 }
+                next = end
+                done = false
+                break
+            }
+            // Long words may break after a hyphen or a slash.
+            if (c == '-' || c == '/') && i > from { brk = i + 1 }
+            i += 1
+        }
+        l.lines.push(Line { from, to: end, y, base, h: line_h })
+        y += line_h
+        if done { break }
+        from = next
+    }
+    l.h = l.top + y + pad
+    if art is .Some(_) && !open { l.folded = true; l.h = l.art_h }
+    l
+}
+
+/// The line that `at` is on. At a soft break the caret belongs to the later line.
+pub fn Laid.line_of(l: Laid, at: u64) -> u64 {
+    let k = l.lines.len()
+    while k > 1 { k -= 1; if l.lines[k].from <= at { return k } }
+    0
+}
+
+/// Where the caret stands before byte `at`: x and y from the block's corner.
+pub fn Laid.caret(l: Laid, at: u64) -> (f32, f32) {
+    let line = l.lines[l.line_of(at)]
+    (l.x + l.pos[at] - l.pos[line.from], l.top + line.y)
+}
+
+/// The byte nearest to `x` on line `k`.
+pub fn Laid.at_x(l: Laid, text: str, k: u64, x: f32) -> u64 {
+    let line = l.lines[k]
+    let want = x - l.x + l.pos[line.from]
+    let last = line.to
+    // A caret after a line's final space would show at the start of the next line.
+    if k + 1 < l.lines.len() && last > line.from && l.lines[k + 1].from == last && text.byte(last - 1) == ' ' { last -= 1 }
+    let best = line.from
+    for i in line.from..last + 1 {
+        if !text.is_char_boundary(i) { continue }
+        if (l.pos[i] - want).abs() < (l.pos[best] - want).abs() { best = i }
+    }
+    best
+}
+
+/// The line at height `y` of the block, the nearest one when `y` is outside.
+pub fn Laid.line_at(l: Laid, y: f32) -> u64 {
+    for k in 0..l.lines.len() { if y < l.top + l.lines[k].y + l.lines[k].h { return k } }
+    l.lines.len() - 1
+}
+
+/// All blocks of a page, with the height at which each starts.
+pub struct Page {
+    pub laid: Vec<Laid> = []
+    pub tops: Vec<f32> = []
+    pub h: f32 = 0.0
+    pub width: f32 = 0.0
+}
+
+/// Lays out the blocks that changed since the last call and moves the rest. `caret` is its block.
+pub fn Page.update(mut p: Page, doc: writer.doc.Doc, width: f32, caret: u64, art: |writer.doc.Block| -> Option<(f32, f32)>) needs { Ruler } {
+    let old = std.mem.take(mut p.laid)
+    let had = old.len()
+    let n = doc.blocks.len()
+    // Equal ends of the two lists are reused; only what lies between is laid out again.
+    let head: u64 = 0
+    while head < had && head < n && fresh(old[head], doc, head, width, caret) { head += 1 }
+    let tail: u64 = 0
+    while tail < had - head && tail < n - head && fresh(old[had - 1 - tail], doc, n - 1 - tail, width, caret) { tail += 1 }
+    let out: Vec<Laid> = Vec.with_capacity(n)
+    let rest: Vec<Laid> = []
+    let i: u64 = 0
+    for l in move old {
+        if i < head { out.push(move l) } else if i >= had - tail { rest.push(move l) }
+        i += 1
+    }
+    for k in head..n - tail {
+        let prev: Option<writer.doc.Kind> = if k > 0 { .Some(doc.blocks[k - 1].kind) } else { .None }
+        out.push(lay(doc.blocks[k], prev, width, art(doc.blocks[k]), k == caret))
+    }
+    for l in move rest { out.push(move l) }
+    p.laid = move out
+    p.width = width
+    p.tops.clear()
+    let y: f32 = 0.0
+    for l in p.laid { y += l.before; p.tops.push(y); y += l.h }
+    p.h = y
+}
+
+priv fn fresh(l: Laid, doc: writer.doc.Doc, k: u64, width: f32, caret: u64) -> bool {
+    let b = doc.blocks[k]
+    if l.art_h > 0.0 && l.folded == (k == caret) { return false }
+    l.rev == b.rev && l.rev != 0 && l.width == width && l.kind == b.kind && l.pos.len() == b.text.len() + 1
+}
+
+/// Forgets the layout of image blocks, after a picture has loaded.
+pub fn Page.stale_art(mut p: Page) { for l in mut p.laid { if l.kind is .Image { l.rev = 0 } } }
+
+/// The first block that reaches below `y`.
+pub fn Page.block_at(p: Page, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = p.laid.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if p.tops[mid] - p.laid[mid].before / 2.0 <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Page.hit(p: Page, doc: writer.doc.Doc, x: f32, y: f32) -> writer.edit.Pos {
+    let k = p.block_at(y)
+    let l = p.laid[k]
+    writer.edit.Pos { block: k, at: l.at_x(doc.blocks[k].text, l.line_at(y - p.tops[k]), x) }
+}
+
+/// The caret's place on the page: x, y and height.
+pub fn Page.caret(p: Page, at: writer.edit.Pos) -> (f32, f32, f32) {
+    let l = p.laid[at.block]
+    let (x, y) = l.caret(at.at)
+    (x, p.tops[at.block] + y, l.lines[0].h)
+}
+
+/// One line up or down from `at`, aiming for `x`.
+pub fn Page.vertical(p: Page, doc: writer.doc.Doc, at: writer.edit.Pos, x: f32, down: bool) -> writer.edit.Pos {
+    let l = p.laid[at.block]
+    let k = l.line_of(at.at)
+    if down {
+        if k + 1 < l.lines.len() { return writer.edit.Pos { block: at.block, at: l.at_x(doc.blocks[at.block].text, k + 1, x) } }
+        if at.block + 1 >= p.laid.len() { return writer.edit.Pos { block: at.block, at: doc.blocks[at.block].text.len() } }
+        return writer.edit.Pos { block: at.block + 1, at: p.laid[at.block + 1].at_x(doc.blocks[at.block + 1].text, 0, x) }
+    }
+    if k > 0 { return writer.edit.Pos { block: at.block, at: l.at_x(doc.blocks[at.block].text, k - 1, x) } }
+    if at.block == 0 { return writer.edit.Pos { block: 0, at: 0 } }
+    let up = p.laid[at.block - 1]
+    writer.edit.Pos { block: at.block - 1, at: up.at_x(doc.blocks[at.block - 1].text, up.lines.len() - 1, x) }
+}
+
+/// The start or end of the caret's line.
+pub fn Page.line_edge(p: Page, doc: writer.doc.Doc, at: writer.edit.Pos, end: bool) -> writer.edit.Pos {
+    let l = p.laid[at.block]
+    let k = l.line_of(at.at)
+    let to = if end { l.at_x(doc.blocks[at.block].text, k, 100000.0) } else { l.lines[k].from }
+    writer.edit.Pos { block: at.block, at: to }
+}
+
+/// Every character is half its font size wide.
+pub layer Ruler.Fixed: Ruler {
+    fn stops(text: str, size: f32, face: u8, stops: Vec<u64>, mut xs: Vec<f32>) {
+        let count: u64 = 0
+        let k: u64 = 0
+        for i in 0..text.len() + 1 {
+            if !text.is_char_boundary(i) { continue }
+            if k < stops.len() && stops[k] == i { xs[k] = count.to_f32() * size * 0.5; k += 1 }
+            count += 1
+        }
+    }
+    fn metrics(size: f32, face: u8) -> (f32, f32) { (size * 0.8, size * 0.2) }
+}

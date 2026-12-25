@@ -1,0 +1,19 @@
+namespace writer.worker.tests
+
+test "the newest Pangram model wins, by number" {
+    assert writer.worker.newest(["pangram-4", "pangram-4.2", "pangram-4.10", "default", "pangram-x"]) == "pangram-4.10"
+    assert writer.worker.newest([]) == "default"
+}
+
+test "a paragraph takes the window that covers most of it" {
+    let v = writer.claude.json("{\"headline\":\"Mixed\",\"fraction_ai\":0.5,\"windows\":[{\"label\":\"Human\",\"start_index\":0,\"end_index\":12},{\"label\":\"AI-Generated\",\"start_index\":12,\"end_index\":40,\"confidence\":\"High\"}]}")
+    let r = writer.worker.verdict(v, [(3, 0, 10), (5, 12, 40)])
+    assert r.flagged.len() == 1
+    assert r.flagged[0].id == 5
+    assert r.ai == 0.5
+}
+
+test "a remote's host is all the window shows" {
+    assert writer.publish.host_of("https://me@code.example.com/a/b.git") == "code.example.com"
+    assert writer.publish.host_of("git@host.example:a/b.git") == "host.example"
+}

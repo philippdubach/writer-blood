@@ -1,0 +1,79 @@
+namespace writer
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() > 1 && args[0] == "--job" { return writer.worker.run([a.clone() for a in args[1..args.len()]]) }
+    if args.len() > 1 && args[0] == "--roundtrip" { return if writer.roundtrip.run(args[1])? == 0 { 0 } else { 1 } }
+    // writer [BLOG_FOLDER [POST.md]]
+    let blog = if args.len() > 0 { args[0].clone() } else { "${std.sys.Env.var("HOME") ?? ""}/Documents/GitHub/philippdubach.github.io" }
+    // --script FILE: runs without a window on screen, for tests (see script.blood).
+    let steps: Vec<str> = []
+    let last = args.len()
+    if last > 2 && args[last - 2] == "--script" {
+        for line in std.sys.Fs.read_text(args[last - 1])?.lines() { if line.trim() != "" { steps.push(line.clone()) } }
+        last -= 2
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let me = std.sys.Process.self_path()?
+    let a = writer.app.App {
+        blog
+        config: std.sys.Env.var("WRITER_CONFIG") ?? "$home/.config/post-editor"
+        dir: "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/writer-blood-${std.sys.Clock.wall().ns}"
+        me
+    }
+    provide { ui.WindowHost, writer.mac.Mac } { window(move a, if last > 1 { args[1].clone() } else { "" }, steps)? }
+}
+
+fn window(move a: writer.app.App, first: str, steps: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.mac.Mac } fails { std.sys.IoError } {
+    let r = if steps.len() > 0 { ui.app.Runner.open_headless<ui.app.Main, writer.app.Msg>() } else { ui.app.Runner.open<ui.app.Main, writer.app.Msg>() }
+    defer r.close()
+    for (face, name) in writer.host.FONTS { r.font(face, name) }
+    a.recall()
+    let started = false
+    let step: u64 = 0
+    let turns: u64 = 0
+    let at: i64 = 0
+    loop {
+        if !started && r.window_handle(ui.app.MAIN) != 0 {
+            started = true
+            a.host = r.window_handle(ui.app.MAIN)
+            let _ = r.send(mut a, ui.app.MAIN, .Start { file: first.clone(), quiet: steps.len() > 0 }, on)
+        }
+        if started && step < steps.len() {
+            // Each step's events are handled in one turn and drawn in the next.
+            if turns % 3 == 0 {
+                if at != 0 { std.sys.Stdio.eprintln("${std.sys.Clock.wall().ns - at} ns, ${a.spent} ns without drawing: ${steps[step - 1]}"); at = 0 }
+                let line = steps[step].clone()
+                // A step that starts with "@" is timed: until its result is drawn, and the part spent in `App.update`.
+                if line.starts_with("@") { line = line[1..line.len()].clone(); a.spent = 0; at = std.sys.Clock.wall().ns }
+                if line == "clock" { std.sys.Stdio.eprintln("${std.sys.Clock.wall().ns} clock") }
+                else if line.starts_with("open ") { let _ = r.send(mut a, ui.app.MAIN, .Open { file: line[5..line.len()].clone() }, on) }
+                else { writer.script.run(a.host, line) }
+                step += 1
+            }
+            turns += 1
+            r.wake_now()
+        } else if started && steps.len() > 0 { if turns % 3 == 0 { break }; turns += 1; r.wake_now() }
+        // The first turn only makes the window; without this it would sleep until some event comes.
+        if !started { r.wake_now() }
+        if !r.next(mut a, shell, writer.app.draw, on) { break }
+    }
+    a.finish_all()
+    0
+}
+
+fn on(mut a: writer.app.App, move msg: writer.app.Msg, mut c: ui.Cmds<writer.app.Msg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.mac.Mac } {
+    let from = std.sys.Clock.wall().ns
+    provide { writer.host.WindowRuler(a.host) } { a.update(move msg, mut c) }
+    a.spent += std.sys.Clock.wall().ns - from
+}
+
+fn shell(a: writer.app.App, mut s: ui.app.Shell<ui.app.Main, writer.app.Msg>) {
+    s.window_with(ui.app.MAIN, "Writer", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 1180.0, h: 820.0 }, min: .Some(ui.app.Size { w: 760.0, h: 460.0 }), toolbar: .Unified { sidebar_w: a.side_w() }, close: .Ask }
+        theme: if a.dark { .Dark } else { .Light }
+        capacity: 8192
+    })
+    s.on_change({ info => writer.app.Msg.Size { info } })
+    s.on_close(.Close)
+}

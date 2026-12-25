@@ -1,0 +1,24 @@
+/// Measures text with the window's own fonts.
+namespace writer.host
+
+/// The page's typeface; the layout's face numbers point at these.
+pub const FONTS: [(u8, str); 4] = [
+    (writer.layout.SERIF, "IowanOldStyle-Roman"),
+    (writer.layout.SERIF_ITALIC, "IowanOldStyle-Italic"),
+    (writer.layout.SERIF_BOLD, "IowanOldStyle-Bold"),
+    (writer.layout.SERIF_BOLD_ITALIC, "IowanOldStyle-BoldItalic"),
+]
+
+pub layer WindowRuler(host: u64): writer.layout.Ruler needs { ui.WindowHost } {
+    fn stops(text: str, size: f32, face: u8, stops: Vec<u64>, mut xs: Vec<f32>) {
+        if stops.len() == 0 || text.is_empty() { return }
+        let got: Vec<f32> = []
+        let _ = ui.host_field_offsets(host, std.bytes.of_str(text), size, face.to_u64(), stops, mut got)
+        for i in 0..got.len() { xs[i] = got[i] }
+    }
+    fn metrics(size: f32, face: u8) -> (f32, f32) {
+        let m: [f32; 4] = [0.0; 4]
+        let _ = ui.WindowHost.font_metrics(host, size, face.to_u64(), mut m)
+        (m[0], m[1])
+    }
+}

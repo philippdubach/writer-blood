@@ -1,0 +1,424 @@
+/// Draws the floating panels, the menus and the check at the right.
+namespace writer.app
+
+fn index_of(list: [str], what: str) -> u64 { for i in 0..list.len() { if list[i] == what { return i } }; list.len() }
+
+fn model_index(id: str) -> u64 { let m = writer.claude.models(); for i in 0..m.len() { if m[i].id == id { return i } }; m.len() }
+
+fn note(mut v: ui.View<Msg>, a: App, k: Look) { if a.note != "" { para(mut v, "note", a.note, 12.5, if a.bad { k.bad } else { k.muted }) } }
+
+fn title(mut v: ui.View<Msg>, k: Look, text: str, more: str) {
+    v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        words(mut v, "name", text, 14.0, SEMI, k.heading)
+        v.space()
+        if more != "" { words(mut v, "more", more, 12.0, PLAIN, k.muted) }
+    }
+}
+
+fn draw_panels(mut v: ui.View<Msg>, a: App, k: Look) {
+    match a.panel {
+        .None => { draw_bubble(mut v, a, k); draw_slash(mut v, a, k) }
+        .Find => float(mut v, k, "float", a.w - a.check_w() - right(340.0), BAR + 6.0, 340.0, 6.0, .Open) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                line_field(mut v, k, "Find in the post", a.text)
+                words(mut v, "count", if a.text == "" { "" } else if a.hits.len() == 0 { "none" } else { "${a.hit + 1} of ${a.hits.len()}" }, 12.0, PLAIN, k.muted)
+                icon(mut v, k, "back", "Previous match", "chevron.up", false, .Do { cmd: .Back })
+                icon(mut v, k, "next", "Next match", "chevron.down", false, .Do { cmd: .Next })
+                icon(mut v, k, "close", "Close", "xmark", false, .Shut)
+            }
+        }
+        .Stats => float(mut v, k, "float", a.w - a.check_w() - right(268.0) - 200.0, BAR - 2.0, 268.0, 6.0, .Open) { mut v => draw_stats(mut v, a, k) }
+        .New => dialog(mut v, a, k, "New draft", "The title also gives the file name and the address. The post starts as a draft dated today.", "Title", "Create draft", a.text.trim() != "")
+        .Footnote => dialog(mut v, a, k, "Footnote ${a.pick}", "The mark goes where the cursor is, the note at the end of the post. Markdown works.", "Text of the note", "Add footnote", a.text.trim() != "")
+        .Link => dialog(mut v, a, k, "Link", "An address such as https://example.com or /posts/some-post/.", "Address", if a.ed.link() is .None { "Add link" } else { "Change link" }, a.text.trim() != "")
+        .Unsaved => float(mut v, k, "float", (a.w - 420.0) / 2.0, 150.0, 420.0, 18.0, .Shade) { mut v =>
+            title(mut v, k, "Save the changes in this post?", "")
+            para(mut v, "about", a.file, 12.5, k.muted)
+            foot(mut v) { mut v =>
+                btn(mut v, k, "drop", "Don't save", .Plain, true, .Pick { i: 1 })
+                v.space()
+                btn(mut v, k, "cancel", "Cancel", .Plain, true, .Pick { i: 0 })
+                btn(mut v, k, "ok", "Save", .Strong, true, .Go)
+            }
+        }
+        .Preview => float(mut v, k, "float", a.w - a.check_w() - right(264.0), BAR - 2.0, 264.0, 14.0, .Glass) { mut v =>
+            title(mut v, k, "Preview", if a.starting { "Starting…" } else if a.url != "" { a.url.replace("http://", "").replace("/", "") } else { "Off" })
+            flip(mut v, k, "drafts", "Drafts", a.prefs.drafts, .Drafts)
+            flip(mut v, k, "future", "Future posts", a.prefs.future, .Future)
+            if a.unsaved { para(mut v, "unsaved", "The preview shows the saved post.", 12.5, k.muted) }
+            note(mut v, a, k)
+            foot(mut v) { mut v =>
+                if a.url != "" { btn(mut v, k, "stop", "Stop", .Plain, true, .Pick { i: 0 }) }
+                btn(mut v, k, "go", if a.url != "" { "Open in browser" } else { "Start preview" }, .Strong, !a.starting, .Go)
+            }
+        }
+        .Publish => float(mut v, k, "float", a.w - a.check_w() - right(380.0), BAR - 2.0, 380.0, 14.0, .Glass) { mut v => draw_publish(mut v, a, k) }
+        .Settings => float(mut v, k, "float", (a.w - 520.0) / 2.0, 84.0, 520.0, 20.0, .Shade) { mut v => draw_settings(mut v, a, k) }
+        .Rewrite => float(mut v, k, "float", (a.w - DIFF_W - 40.0) / 2.0, 76.0, DIFF_W + 40.0, 20.0, .Shade) { mut v => draw_rewrite(mut v, a, k) }
+        .Spell => {
+            let rows = a.guesses.len() + 1
+            float(mut v, k, "float", std.f32.min(a.px, a.w - 220.0), std.f32.min(a.py, a.h - 34.0 * rows.to_f32() - 20.0), 200.0, 5.0, .Open) { mut v =>
+                v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for i in 0..a.guesses.len() { choice_row(mut v, k, i, a.guesses[i], MEDIUM) }
+                    if a.guesses.len() == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => words(mut v, "t", "No other spelling", 13.0, PLAIN, k.muted) } }
+                    rule(mut v, "line", k)
+                    choice_row(mut v, k, a.guesses.len(), "Add to dictionary", PLAIN)
+                }
+            }
+        }
+        .Issue => if a.active is .Some(i) && i < a.marks.len() {
+            float(mut v, k, "float", std.f32.min(a.px, a.w - a.check_w() - 350.0), std.f32.min(a.py, a.h - 190.0), 340.0, 12.0, .Open) { mut v => card_body(mut v, a, k, i) }
+        }
+    }
+    if a.toast != "" {
+        let top = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.col("toast", ui.Box { style: top, w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0) }) { mut v =>
+            tag(mut v, "box", a.toast, ui.Style { bg: .Some(k.raised), color: .Some(k.heading), border_w: 1.0, border: .Some(k.line), radius: 10.0, font: ui.Font.sized(13.0, PLAIN), pad: ui.Insets.xy(14.0, 10.0), shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.14 }, .Hug)
+        }
+    }
+}
+
+/// How far from the window's right edge a panel `w` wide starts.
+fn right(w: f32) -> f32 { 14.0 + w }
+
+fn App.check_w(a: App) -> f32 { if a.check_open { CHECK } else { 0.0 } }
+
+fn choice_row(mut v: ui.View<Msg>, k: Look, i: u64, label: str, face: u8) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, face), color: .Some(k.heading), hover_bg: .Some(k.hover), radius: 6.0, pad: ui.Insets.xy(9.0, 6.0) })
+    v.row_at("row", i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { mut v => v.button_box("pick", label, .Fill, .Fill, st, .Pick { i }) }
+}
+
+/// A question with one text field.
+fn dialog(mut v: ui.View<Msg>, a: App, k: Look, name: str, about: str, label: str, ok: str, on: bool) {
+    float(mut v, k, "float", (a.w - 460.0) / 2.0, 150.0, 460.0, 18.0, .Shade) { mut v =>
+        title(mut v, k, name, "")
+        line_field(mut v, k, label, a.text)
+        para(mut v, "about", about, 12.5, k.muted)
+        note(mut v, a, k)
+        foot(mut v) { mut v =>
+            if a.panel is .Link && !(a.ed.link() is .None) { btn(mut v, k, "remove", "Remove link", .Plain, true, .Pick { i: 0 }); v.space() }
+            btn(mut v, k, "cancel", "Cancel", .Plain, true, .Shut)
+            btn(mut v, k, "ok", ok, .Strong, on, .Go)
+        }
+    }
+}
+
+// --- Menus on the page ---
+
+/// Where the text at `p` stands in the window.
+fn App.spot_of(a: App, p: writer.edit.Pos) -> (f32, f32, f32) {
+    let (x, y, h) = a.page.caret(p)
+    (a.side_w() + a.left() + x, BAR + TOP + y - a.scroll, h)
+}
+
+fn draw_bubble(mut v: ui.View<Msg>, a: App, k: Look) {
+    if a.ed.sel.is_empty() || !(a.show is .Rich) || !(a.drag is .None) { return }
+    let first = a.ed.sel.first()
+    if first.block == 0 && a.ed.sel.last().block == 0 { return }
+    let (x, y, _) = a.spot_of(first)
+    let (_, z, h) = a.spot_of(a.ed.sel.last())
+    if z + h < BAR || y > a.h { return }
+    let top = if y - 46.0 > BAR { y - 46.0 } else { std.f32.min(z + h + 8.0, a.h - 60.0) }
+    let wide = 9.0 * 32.0 + 124.0
+    let kind = a.ed.block(first.block).kind
+    float(mut v, k, "bubble", std.f32.max(a.side_w() + 8.0, std.f32.min(x - 20.0, a.w - a.check_w() - wide - 10.0)), top, wide, 4.0, .Open) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            icon(mut v, k, "bold", "Bold", "bold", a.ed.has(.Bold), .Do { cmd: .Bold })
+            icon(mut v, k, "italic", "Italic", "italic", a.ed.has(.Italic), .Do { cmd: .Italic })
+            icon(mut v, k, "link", "Link", "link", !(a.ed.link() is .None), .Do { cmd: .Link })
+            icon(mut v, k, "p", "Text", "paragraphsign", kind is .Para, .Do { cmd: .Plain })
+            icon(mut v, k, "h2", "Heading", "textformat.size.larger", kind is .Head(2), .Do { cmd: .H2 })
+            icon(mut v, k, "h3", "Sub-heading", "textformat.size.smaller", kind is .Head(3), .Do { cmd: .H3 })
+            icon(mut v, k, "ul", "Bullet list", "list.bullet", kind is .Bullet, .Do { cmd: .Bullets })
+            icon(mut v, k, "ol", "Numbered list", "list.number", kind is .Number, .Do { cmd: .Numbers })
+            icon(mut v, k, "quote", "Quote", "text.quote", kind is .Quote, .Do { cmd: .Quote })
+            v.space()
+            btn(mut v, k, "ai", "Ask Claude", .Quiet, true, .Do { cmd: .Rewrite })
+        }
+    }
+}
+
+fn draw_slash(mut v: ui.View<Msg>, a: App, k: Look) {
+    let items = a.slash()
+    if items.len() == 0 { return }
+    let (x, y, h) = a.spot_of(a.ed.sel.head)
+    let tall = items.len().to_f32() * 44.0 + 10.0
+    let top = if y + h + 6.0 + tall < a.h - 8.0 { y + h + 6.0 } else { std.f32.max(BAR, y - tall - 6.0) }
+    float(mut v, k, "slash", x - 8.0, top, 304.0, 4.0, .Open) { mut v =>
+        v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for i in 0..items.len() {
+                let st = v.style(ui.Style { radius: 7.0, bg: .Some(if i == a.pick % items.len() { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover) })
+                v.row_at("item", i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    let box = v.style(ui.Style { border_w: 1.0, border: .Some(k.line), radius: 7.0, bg: .Some(k.paper), pad: ui.Insets.all(7.0) })
+                    v.col("box", ui.Box { style: box, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 } }) { mut v => v.system_symbol("icon", items[i].icon, 18.0, 14.0, MEDIUM, ui.IconTint.Color { color: k.heading }) }
+                    v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        words(mut v, "name", items[i].name, 13.5, MEDIUM, k.heading)
+                        words(mut v, "note", items[i].note, 12.0, PLAIN, k.muted)
+                    }
+                }
+                v.on_click(Msg.Pick { i })
+            }
+        }
+    }
+}
+
+// --- Panels ---
+
+fn stat(mut v: ui.View<Msg>, a: App, k: Look, i: u64, name: str, value: str) {
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: if i < 4 { .Some(k.hover) } else { .None } })
+    v.row_at("stat", i, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 27.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        // The filled dot marks the number that the bar shows; a click on another dotted row picks it.
+        let on = i < 4 && a.prefs.count == COUNTS[i]
+        dot(mut v, "dot", 5.0, if on { k.heading } else if i < 4 { k.line } else { ui.Color.clear() })
+        words(mut v, "name", name, 13.0, PLAIN, k.muted)
+        v.space()
+        words(mut v, "value", value, 13.0, MEDIUM, k.heading)
+    }
+    if i < 4 { v.on_click(Msg.Pick { i }) }
+}
+
+fn one_place(f: f64) -> str { let n = std.f64.round(f * 10.0).to_u64(); "${n / 10}.${n % 10}" }
+
+fn draw_stats(mut v: ui.View<Msg>, a: App, k: Look) {
+    let s = a.stats
+    v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        stat(mut v, a, k, 0, "Words", writer.stats.num(s.words))
+        stat(mut v, a, k, 1, "Characters", writer.stats.num(s.characters))
+        stat(mut v, a, k, 2, "Paragraphs", writer.stats.num(s.paragraphs))
+        stat(mut v, a, k, 3, "Reading time", writer.stats.duration(s.words, 238))
+        stat(mut v, a, k, 4, "Speaking time", writer.stats.duration(s.words, 183))
+        stat(mut v, a, k, 5, "Sentences", writer.stats.num(s.sentences))
+        stat(mut v, a, k, 6, "Average sentence", "${one_place(s.per_sentence)} words")
+        stat(mut v, a, k, 7, "Sentences over 30 words", "${s.long}")
+        stat(mut v, a, k, 8, "Readability (Flesch)", "${s.flesch}, ${writer.stats.level(s.flesch)}")
+        stat(mut v, a, k, 9, "Unique words", "${s.unique}%")
+        if a.prefs.hints { v.col("hint", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 6.0) }) { mut v => para(mut v, "t", "Click one of the first four to show it in the bar.", 12.0, k.muted) } }
+    }
+}
+
+fn draw_publish(mut v: ui.View<Msg>, a: App, k: Look) {
+    let .Some(g) = a.git else { title(mut v, k, "Publish", "Reading the blog's state…"); return }
+    let where = if g.remote != "" { g.remote.clone() } else if g.upstream != "" { g.upstream.clone() } else { "the remote" }
+    title(mut v, k, if a.confirm { "Push to the blog?" } else { "Publish" }, if g.upstream != "" { "${g.branch} → $where" } else { "" })
+    if a.confirm {
+        let what = if a.chosen.len() == 0 { "${g.waiting} waiting commit${if g.waiting == 1 { "" } else { "s" }} will be pushed to $where." }
+            else { "${a.chosen.len()} post${if a.chosen.len() == 1 { "" } else { "s" }} will be committed as \"${a.text.trim()}\" and pushed to $where." }
+        para(mut v, "what", "$what The push deploys the blog. No other file is committed.", 13.0, k.heading)
+    } else {
+        v.col("files", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            for i in 0..g.files.len() {
+                let f = g.files[i]
+                let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(k.hover) })
+                v.row_at("file", i, ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                    v.system_symbol("tick", if a.chosen.contains(f.file) { "checkmark.square.fill" } else { "square" }, 18.0, 14.0, MEDIUM, ui.IconTint.Color { color: k.heading })
+                    para(mut v, "name", f.title, 13.0, k.heading)
+                    words(mut v, "size", if f.fresh { "new" } else { "+${f.added} −${f.removed}" }, 12.0, PLAIN, k.muted)
+                }
+                v.on_click(Msg.Pick { i })
+            }
+        }
+        if g.files.len() > 0 { line_field(mut v, k, "Commit message", a.text) }
+        else { para(mut v, "empty", if g.waiting > 0 { "No new edits." } else { "No saved edits to publish." }, 13.0, k.muted) }
+        if g.waiting > 0 { para(mut v, "waiting", "${g.waiting} commit${if g.waiting == 1 { " is" } else { "s are" }} waiting for the push.", 12.5, k.muted) }
+        if a.unsaved { para(mut v, "unsaved", "This post has unsaved changes. Save first to include them.", 12.5, k.muted) }
+    }
+    if a.blocked() != "" { para(mut v, "blocked", a.blocked(), 12.5, k.bad) }
+    note(mut v, a, k)
+    foot(mut v) { mut v =>
+        if a.confirm && !a.pushing { btn(mut v, k, "back", "Back", .Plain, true, .Pick { i: 0 }) }
+        btn(mut v, k, "go", if a.pushing { "Pushing…" } else if a.confirm { "Yes, push" } else if a.chosen.len() > 0 { "Commit and push…" } else { "Push…" }, .Strong, a.can_push(), .Go)
+    }
+}
+
+fn key_state(a: App, i: u64) -> str {
+    if a.keys.len() < 2 { "not read yet" } else if a.keys.byte(i) == '1' { "in the Keychain" } else { "missing: add it in the first Writer's Settings" }
+}
+
+fn draw_settings(mut v: ui.View<Msg>, a: App, k: Look) {
+    let names: Vec<str> = [m.name.clone() for m in writer.claude.models()]
+    title(mut v, k, "Settings", "")
+    words(mut v, "l1", "Model for rewriting", 12.5, MEDIUM, k.muted)
+    choice(mut v, k, "model", names.view_of(), model_index(a.settings.model), .Model)
+    words(mut v, "l2", "Effort", 12.5, MEDIUM, k.muted)
+    choice(mut v, k, "effort", writer.claude.EFFORTS, index_of(writer.claude.EFFORTS, a.settings.effort), .Effort)
+    words(mut v, "l3", "Model for the grammar and flow check", 12.5, MEDIUM, k.muted)
+    choice(mut v, k, "check", names.view_of(), model_index(a.settings.checkModel), .CheckModel)
+    words(mut v, "l4", "Effort for the check", 12.5, MEDIUM, k.muted)
+    choice(mut v, k, "checkeffort", writer.claude.EFFORTS, index_of(writer.claude.EFFORTS, a.settings.checkEffort), .CheckEffort)
+    rule(mut v, "line", k)
+    flip(mut v, k, "front", "Show the front matter in the markdown view", a.prefs.frontInSource, .FrontInSource)
+    flip(mut v, k, "hints", "Show hints", a.prefs.hints, .Hints)
+    rule(mut v, "line2", k)
+    para(mut v, "keys", "Anthropic key: ${key_state(a, 0)}. Pangram key: ${key_state(a, 1)}. Both Writers share the keys, models and dictionary.", 12.5, k.muted)
+    foot(mut v) { mut v => btn(mut v, k, "ok", "Done", .Strong, true, .Shut) }
+}
+
+fn draw_rewrite(mut v: ui.View<Msg>, a: App, k: Look) {
+    title(mut v, k, "Rewrite with Claude", "${writer.claude.model_name(a.settings.model)}, effort ${a.settings.effort}")
+    let some = if a.ask_part == "" { "(the whole block)" } else { a.ask_part.clone() }
+    if a.diff_text == "" {
+        let st = v.style(ui.Style { bg: .Some(k.chip), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+        v.col("part", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v => para(mut v, "t", if some.len() > 500 { "${some[0..some.floor_char_boundary(500)]} …" } else { some }, 13.0, k.text) }
+        v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => for i in 0..PRESETS.len() { btn(mut v, k, PRESETS[i].0, PRESETS[i].0, .Plain, !a.writing, .Pick { i }) } }
+    } else {
+        let st = v.style(ui.Style { bg: .Some(k.paper), border_w: 1.0, border: .Some(k.line), radius: 8.0, clip_children: true })
+        let room = std.f32.min(a.h * 0.45, a.diff.h + 24.0)
+        v.col("result", ui.Box { style: st, w: .Fill, h: .Fixed { pt: room } }) { mut v =>
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.stack("diff", ui.Box { w: .Fill, h: .Fixed { pt: a.diff.h + 24.0 } }) { mut v =>
+                    paint_styles(mut v, k, a.diff, 14.0, 12.0)
+                    paint_block(mut v, k, a.diff, a.diff_text, 14.0, 12.0, 1000000.0)
+                }
+            }
+        }
+    }
+    line_field(mut v, k, if a.result == "" { "What should change?" } else { "Ask for a change to this answer" }, a.text)
+    note(mut v, a, k)
+    foot(mut v) { mut v =>
+        btn(mut v, k, "close", "Close", .Plain, true, .Shut)
+        btn(mut v, k, "send", if a.writing { "Working…" } else if a.result == "" { "Send" } else { "Revise" }, if a.result == "" { .Strong } else { .Plain }, !a.writing && a.text.trim() != "", .Go)
+        if a.result != "" { btn(mut v, k, "apply", "Apply", .Strong, !a.writing, .Pick { i: PRESETS.len() }) }
+    }
+}
+
+// --- The check ---
+
+fn short(s: str) -> str { if s.len() > 160 { "${s[0..s.floor_char_boundary(160)]} …" } else { s.clone() } }
+
+/// What a suggestion says, with its buttons.
+fn card_body(mut v: ui.View<Msg>, a: App, k: Look, i: u64) {
+    let m = a.marks[i]
+    let was = a.ed.block(m.block).text[m.from..m.to].clone()
+    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+        dot(mut v, "dot", 7.0, category_color(m.category))
+        words(mut v, "kind", m.kind, 13.0, MEDIUM, k.heading)
+        v.space()
+        for (id, name, _) in CATEGORIES { if id == m.category { words(mut v, "category", name, 11.5, PLAIN, k.muted) } }
+    }
+    v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        let gone = ui.Style { color: .Some(k.muted), font: ui.Font.sized(13.0, PLAIN), bg: .Some(if m.replacement is .None { k.chip } else { k.old }), radius: 5.0, pad: ui.Insets.xy(6.0, 3.0) }
+        tag(mut v, "was", if was.trim() == "" { "(${was.len()} spaces)" } else { short(was) }, gone, .Fill)
+        if m.replacement is .Some(to) {
+            let new = ui.Style { color: .Some(k.heading), font: ui.Font.sized(13.0, PLAIN), bg: .Some(k.new), radius: 5.0, pad: ui.Insets.xy(6.0, 3.0) }
+            tag(mut v, "new", if to.trim() == "" { "(nothing)" } else { short(to) }, new, .Fill)
+        }
+    }
+    para(mut v, "why", m.why, 12.5, k.text)
+    v.row("act", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        if !(m.replacement is .None) { btn(mut v, k, "take", "Accept", .Strong, true, .Issue { i, act: .Take }) }
+        btn(mut v, k, "drop", "Dismiss", .Plain, true, .Issue { i, act: .Drop })
+        if m.category == "correctness" && !was.contains(" ") && was.trim() != "" { btn(mut v, k, "learn", "Add to dictionary", .Quiet, true, .Issue { i, act: .Learn }) }
+    }
+}
+
+fn draw_check(mut v: ui.View<Msg>, a: App, k: Look) {
+    let edge = v.style(ui.Style { bg: .Some(k.paper) })
+    v.row("check", ui.Box { style: edge, w: .Fixed { pt: CHECK }, h: .Fill }) { mut v =>
+        let line = v.style(ui.Style { bg: .Some(k.line) })
+        v.rect("edge", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill })
+        v.scroll("all", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 14.0, bottom: 32.0 } }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                words(mut v, "name", "Grammar and flow", 14.0, SEMI, k.heading)
+                v.space()
+                icon(mut v, k, "close", "Close the check", "xmark", false, .Do { cmd: .Check })
+            }
+            v.row("score", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                words(mut v, "number", match a.score { .Some(s) => "$s", .None => "–" }, 34.0, SEMI, k.heading)
+                v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    let tones = ""
+                    for t in a.tones { if tones != "" { tones.push(", ") }; tones.push(t) }
+                    words(mut v, "tones", if tones == "" { "Not checked by Claude yet" } else { tones }, 13.0, MEDIUM, k.heading)
+                    if a.verdict_note != "" { para(mut v, "note", a.verdict_note, 12.5, k.text) }
+                }
+            }
+            v.col("goals", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                btn(mut v, k, "open", if a.goals_open { "Hide goals" } else { "Goals: ${a.prefs.audience}, ${a.prefs.formality}, ${a.prefs.intent}" }, .Quiet, true, .Turn { what: .Goals })
+                if a.goals_open {
+                    choice(mut v, k, "audience", AUDIENCES, index_of(AUDIENCES, a.prefs.audience), .Audience)
+                    choice(mut v, k, "formality", FORMALITIES, index_of(FORMALITIES, a.prefs.formality), .Formality)
+                    choice(mut v, k, "intent", INTENTS, index_of(INTENTS, a.prefs.intent), .Intent)
+                }
+            }
+            if !(a.show is .Rich) { para(mut v, "away", "The check works on the post itself. Leave the markdown or front matter to go on.", 12.5, k.muted); return }
+            let edited = a.edited_count()
+            v.row("run", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                btn(mut v, k, "post", if a.checking { "Checking…" } else { "Check post" }, .Strong, !a.checking, .RunCheck { edited: false })
+                if edited > 0 { btn(mut v, k, "again", "Recheck $edited edited", .Plain, !a.checking, .RunCheck { edited: true }) }
+            }
+            if a.check_note != "" { para(mut v, "status", a.check_note, 12.5, if a.check_bad { k.bad } else { k.muted }) }
+            draw_filters(mut v, a, k)
+            v.col("cards", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for i in 0..a.marks.len() {
+                    if a.filter != "" && a.marks[i].category != a.filter { continue }
+                    let on = a.active is .Some(z) && z == i
+                    let st = v.style(ui.Style { border_w: 1.0, border: .Some(if on { k.muted } else { k.line }), hover_border: .Some(k.muted), radius: 10.0, pad: ui.Insets.all(12.0) })
+                    v.col_at("card", i, ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v => card_body(mut v, a, k, i) }
+                    v.on_click(Msg.Issue { i, act: .Show })
+                }
+            }
+            rule(mut v, "line", k)
+            draw_verdict(mut v, a, k)
+        }
+    }
+}
+
+fn draw_filters(mut v: ui.View<Msg>, a: App, k: Look) {
+    let fixable: u64 = 0
+    // Two chips a line fit the panel's width.
+    v.col("filters", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        let chips: Vec<(u64, str, bool)> = [(0, "All ${a.marks.len()}", a.filter == "")]
+        for c in 0..CATEGORIES.len() {
+            let n: u64 = 0
+            for m in a.marks { if m.category == CATEGORIES[c].0 { n += 1 } }
+            if n > 0 { chips.push((c + 1, "${CATEGORIES[c].1} $n", a.filter == CATEGORIES[c].0)) }
+        }
+        let at: u64 = 0
+        while at < chips.len() {
+            v.row_at("chips", at, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                for i in at..if at + 2 < chips.len() { at + 2 } else { chips.len() } {
+                    let (c, label, on) = chips[i]
+                    let st = v.style(ui.Style { border_w: 1.0, border: .Some(if on { k.muted } else { k.line }), bg: .Some(if on { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover), radius: 13.0, font: ui.Font.sized(12.0, PLAIN), color: .Some(if c == 0 { k.heading } else { category_color(CATEGORIES[c - 1].0) }), pad: ui.Insets.xy(10.0, 5.0) })
+                    v.button_box(label, label, .Hug, .Fixed { pt: 26.0 }, st, .Set { what: .Filter, i: c })
+                }
+            }
+            at += 2
+        }
+    }
+    for m in a.marks { if a.filter != "" && m.category == a.filter && !(m.replacement is .None) { fixable += 1 } }
+    if fixable > 0 { btn(mut v, k, "all", "Accept all $fixable", .Plain, true, .AcceptAll) }
+}
+
+fn draw_verdict(mut v: ui.View<Msg>, a: App, k: Look) {
+    words(mut v, "ai", "AI check", 13.5, SEMI, k.heading)
+    v.row("detect", ui.Box { w: .Fill, h: .Hug }) { mut v => btn(mut v, k, "go", if a.detecting { "Checking…" } else if a.verdict is .None { "Check with Pangram" } else { "Check again" }, .Plain, !a.detecting, .Detect) }
+    let .Some(d) = a.verdict else { return }
+    if d.error != "" { para(mut v, "wrong", d.error, 12.5, k.bad); return }
+    para(mut v, "headline", if d.headline != "" { d.headline } else { "Checked" }, 13.0, k.heading)
+    let shares = [("AI", d.ai, 0xdb2777u32), ("AI-assisted", d.assisted, 0xd97706u32), ("Human", d.human, 0x16a34au32)]
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 } }) { mut v =>
+        for (name, part, c) in shares {
+            if part <= 0.0 { continue }
+            let st = v.style(ui.Style { bg: .Some(rgb(c)), radius: 3.0 })
+            v.rect(name, ui.Box { style: st, w: .Fixed { pt: part.to_f32() * (CHECK - 33.0) }, h: .Fill })
+        }
+    }
+    v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        for (name, part, c) in shares {
+            v.row(name, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                dot(mut v, "dot", 7.0, rgb(c))
+                words(mut v, "t", "$name ${std.f64.round(part * 100.0).to_u64()}%", 12.0, PLAIN, k.text)
+            }
+        }
+    }
+    if d.version != "" { words(mut v, "version", "${d.flagged.len()} paragraphs flagged, Pangram ${d.version}", 12.0, PLAIN, k.muted) }
+    for f in d.flagged {
+        if f.id >= a.ed.doc.blocks.len() { continue }
+        let st = v.style(ui.Style { border_w: 1.0, border: .Some(k.line), hover_border: .Some(k.muted), radius: 10.0, pad: ui.Insets.all(12.0) })
+        v.col_at("flag", f.id, ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            words(mut v, "label", if f.confidence != "" { "${f.label}, ${f.confidence} confidence" } else { f.label }, 13.0, MEDIUM, k.heading)
+            let t = a.ed.block(f.id).text
+            para(mut v, "t", if t.len() > 110 { "${t[0..t.floor_char_boundary(110)]} …" } else { t }, 12.5, k.text)
+        }
+        v.on_click(Msg.Goto { block: f.id })
+    }
+}

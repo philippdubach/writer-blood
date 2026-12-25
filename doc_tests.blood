@@ -1,0 +1,31 @@
+namespace writer.doc.tests
+
+fn same(s: str) {
+    let (text, marks) = writer.doc.parse_inline(s)
+    let back = writer.doc.inline_md(text, marks)
+    assert back == s
+}
+
+test "inline source survives" {
+    same("Plain text, 100% of it.")
+    same("Some **bold** and *italic* and ***both*** and __more__ _so_.")
+    same("A [link **bold** x](https://a.b/c_(d) \"T\") and `code *x*` end.")
+    same("Costs $157 billion and $65 billion; $$x_1 * y$$ stays.")
+    same("Foot[^1] and <br> and {{< img src=\"a_b.png\" >}} and \\*star\\* 2 * 3 * 4.")
+    same("Line one.\\\nLine two.")
+    same("Bold **with *inner* text** done, snake_case_name.")
+}
+
+test "typed markup is escaped" {
+    assert writer.doc.inline_md("a *b* c", []) == "a \\*b\\* c"
+    assert writer.doc.inline_md("2 * 3", []) == "2 * 3"
+}
+
+test "blocks" {
+    let src = "+++\ntitle = \"x\"\n+++\n\n# One\n\nPara a\npara b\n\n- x\n- y\n  more\n\n> q\n>\n> r\n\n```js\na\n\nb\n```\n| a |\n| b |\n\n{{< img src=\"a.png\" >}}\n"
+    let d = writer.doc.parse(src)
+    assert d.write() == src
+    assert d.blocks.len() == 9
+    for b in mut d.blocks { b.dirty = true }
+    assert d.write() == src
+}

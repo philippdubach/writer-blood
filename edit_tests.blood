@@ -1,0 +1,241 @@
+namespace writer.edit.tests
+
+fn ed(body: str) -> writer.edit.Ed { writer.edit.Ed.open(writer.doc.parse("+++\n+++\n\n$body\n")) }
+
+fn go(mut e: writer.edit.Ed, block: u64, at: u64) { e.select(writer.edit.Pos { block, at }, false) }
+
+fn pick(mut e: writer.edit.Ed, block: u64, at: u64, to_block: u64, to: u64) {
+    e.select(writer.edit.Pos { block, at }, false)
+    e.select(writer.edit.Pos { block: to_block, at: to }, true)
+}
+
+fn now(e: writer.edit.Ed, body: str) {
+    let got = e.doc.write()
+    let want = "+++\n+++\n\n$body\n"
+    if got != want { dbg(got.clone()) }
+    assert got == want
+}
+
+test "typing, undo and redo" {
+    let e = ed("One two.\n\nThree.")
+    go(mut e, 0, 3)
+    e.type_text("!")
+    e.type_text("?")
+    now(e, "One!? two.\n\nThree.")
+    assert e.undo_step()
+    now(e, "One two.\n\nThree.")
+    assert e.redo_step()
+    now(e, "One!? two.\n\nThree.")
+    assert e.undo_step()
+    assert !e.undo_step()
+    assert e.sel.head.at == 3
+}
+
+test "enter splits and backspace joins" {
+    let e = ed("One **two** three.")
+    go(mut e, 0, 6)
+    e.enter()
+    now(e, "One **tw**\n\n**o** three.")
+    e.backspace(false)
+    now(e, "One **two** three.")
+    go(mut e, 0, 0)
+    e.enter()
+    now(e, "\n\nOne **two** three.")
+}
+
+test "lists" {
+    let e = ed("- a\n- b\n\nText.")
+    go(mut e, 1, 1)
+    e.enter()
+    e.type_text("c")
+    now(e, "- a\n- b\n- c\n\nText.")
+    e.enter()
+    e.enter()
+    e.type_text("Out.")
+    now(e, "- a\n- b\n- c\n\nOut.\n\nText.")
+    let n = ed("1. a\n2. b")
+    go(mut n, 1, 1)
+    n.enter()
+    n.type_text("c")
+    now(n, "1. a\n2. b\n3. c")
+}
+
+test "styles" {
+    let e = ed("One two three.")
+    pick(mut e, 0, 4, 0, 7)
+    e.toggle(.Bold)
+    now(e, "One **two** three.")
+    e.toggle(.Italic)
+    now(e, "One ***two*** three.")
+    e.toggle(.Bold)
+    now(e, "One *two* three.")
+    e.set_link("https://a.b")
+    now(e, "One *[two](https://a.b)* three.")
+    go(mut e, 0, 5)
+    e.set_link("")
+    now(e, "One *two* three.")
+    go(mut e, 0, 14)
+    e.toggle(.Bold)
+    e.type_text(" x")
+    e.type_text("y")
+    now(e, "One *two* three. **xy**")
+}
+
+test "erasing over blocks" {
+    let e = ed("One.\n\n{{< img src=\"a.png\" >}}\n\nTwo **b**.")
+    pick(mut e, 0, 2, 2, 4)
+    e.backspace(false)
+    now(e, "On**b**.")
+    assert e.undo_step()
+    now(e, "One.\n\n{{< img src=\"a.png\" >}}\n\nTwo **b**.")
+    pick(mut e, 0, 0, 2, 6)
+    e.backspace(false)
+    now(e, "")
+    e.type_text("New")
+    now(e, "New")
+}
+
+test "shortcuts at the start of a line" {
+    let e = ed("x")
+    go(mut e, 0, 1)
+    e.enter()
+    e.type_text("##")
+    e.type_space()
+    e.type_text("Head")
+    now(e, "x\n\n## Head")
+    e.enter()
+    e.type_text("-")
+    e.type_space()
+    e.type_text("a")
+    now(e, "x\n\n## Head\n\n- a")
+    e.enter()
+    e.enter()
+    e.type_text("```js")
+    e.enter()
+    e.type_text("let a")
+    now(e, "x\n\n## Head\n\n- a\n\n```js\nlet a\n```")
+}
+
+test "paste markdown and copy it back" {
+    let e = ed("ab")
+    go(mut e, 0, 1)
+    e.paste("X **y**")
+    now(e, "aX **y**b")
+    e.undo_step()
+    e.paste("## H\n\npara\n\n- i\n- j")
+    now(e, "a\n\n## H\n\npara\n\n- i\n- j\n\nb")
+    pick(mut e, 1, 0, 3, 1)
+    assert e.selected_md() == "## H\n\npara\n\n- i"
+    pick(mut e, 1, 0, 1, 1)
+    assert e.selected_md() == "H"
+}
+
+test "kinds" {
+    let e = ed("a\n\nb")
+    pick(mut e, 0, 0, 1, 1)
+    e.set_kind(.Bullet)
+    now(e, "- a\n- b")
+    e.set_kind(.Bullet)
+    now(e, "a\n\nb")
+    e.set_kind(.Number)
+    now(e, "1. a\n2. b")
+    e.set_kind(.Quote)
+    now(e, "> a\n\n> b")
+}
+
+test "characters and words" {
+    assert writer.edit.next_char("e\u{301}x", 0) == 3
+    assert writer.edit.prev_char("e\u{301}x", 3) == 0
+    assert writer.edit.word_right("it's here", 0) == 4
+    assert writer.edit.word_left("it's here", 9) == 5
+    let w = writer.edit.word_at("one two", 5)
+    assert w.0 == 4 && w.1 == 7
+}
+
+test "find" {
+    let e = ed("One two.\n\nTWO one")
+    assert e.find("two").len() == 2
+}
+
+test "the title is a block of its own that never joins the text" {
+    let e = writer.edit.Ed.open_post(writer.doc.parse("+++\n+++\n\nOne.\n\nTwo.\n"), "Title")
+    go(mut e, 1, 0)
+    e.backspace(false)
+    assert e.sel.head == writer.edit.Pos { block: 0, at: 5 }
+    e.type_text("s")
+    assert e.block(0).text == "Titles"
+    e.delete(false)
+    now(e, "One.\n\nTwo.")
+    pick(mut e, 0, 2, 2, 1)
+    e.type_text("x")
+    assert e.block(0).text == "Tix"
+    now(e, "wo.")
+    assert e.undo_step()
+    now(e, "One.\n\nTwo.")
+    go(mut e, 0, 6)
+    e.enter()
+    e.type_text("New.")
+    now(e, "New.\n\nOne.\n\nTwo.")
+    e.select_all()
+    assert e.sel.anchor.block == 1
+}
+
+test "plain lines stay lines" {
+    let e = writer.edit.Ed.open(writer.doc.plain("# a\n\nb **c**\n"))
+    assert e.doc.write() == "# a\n\nb **c**\n"
+    go(mut e, 2, 1)
+    e.enter()
+    assert e.doc.write() == "# a\n\nb\n **c**\n"
+    e.backspace(false)
+    e.backspace(false)
+    assert e.doc.write() == "# a\n\n **c**\n"
+    e.paste("- x\n- y")
+    assert e.doc.write() == "# a\n\n- x\n- y **c**\n"
+    e.select_all()
+    assert e.selected_md() == "# a\n\n- x\n- y **c**\n"
+    assert e.undo_step()
+    assert e.doc.write() == "# a\n\n **c**\n"
+}
+
+test "a footnote takes the lowest free number and goes after the last note" {
+    let e = writer.edit.Ed.open(writer.doc.parse("One. \n\nTwo[^1] here.\n\n[^1]: First.\n"))
+    e.sel = writer.edit.Sel.at(writer.edit.Pos { block: 0, at: 5 })
+    assert e.free_note() == 2
+    assert e.footnote(2, "Second.")
+    assert e.doc.write() == "One.[^2]\n\nTwo[^1] here.\n\n[^1]: First.\n\n[^2]: Second.\n"
+    assert e.undo_step()
+    assert e.doc.write() == "One. \n\nTwo[^1] here.\n\n[^1]: First.\n"
+}
+
+test "replacing words and blocks is one step each" {
+    let e = writer.edit.Ed.open(writer.doc.parse("A **bold word** here.\n\nNext.\n\nLast.\n"))
+    e.put_text(0, 2, 6, "strong")
+    assert e.doc.write() == "A **strong word** here.\n\nNext.\n\nLast.\n"
+    e.put_blocks(0, 2, "New.\n\n## Head\n")
+    assert e.doc.write() == "New.\n\n## Head\n\nLast.\n"
+    assert e.undo_step()
+    assert e.undo_step()
+    assert e.doc.write() == "A **bold word** here.\n\nNext.\n\nLast.\n"
+}
+
+fn typed(s: str) -> writer.edit.Ed {
+    let e = writer.edit.Ed.open(writer.doc.parse("x\n"))
+    e.sel = writer.edit.Sel.at(e.end())
+    let i: u64 = 0
+    while i < s.len() {
+        let n = writer.edit.next_char(s, i)
+        if s[i..n] == " " { e.type_space() } else { e.type_text(s[i..n]); let _ = e.close_marker() }
+        i = n
+    }
+    e
+}
+
+test "typed markers become styles, and undo brings them back" {
+    let e = typed(" a **bold one** and *slant* or _slant_, `co_de_`, ~~gone~~ [here](https://a.b/c_d_e) end")
+    assert e.doc.blocks[0].text == "x a bold one and slant or slant, co_de_, gone here end"
+    assert e.doc.write() == "x a **bold one** and *slant* or *slant*, `co_de_`, ~~gone~~ [here](https://a.b/c_d_e) end\n"
+    let f = typed(" **b**")
+    assert f.undo_step()
+    assert f.doc.blocks[0].text == "x **b**"
+    assert typed(" 2*3*4 a_b_c * x * y").doc.blocks[0].marks.len() == 0
+}

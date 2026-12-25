@@ -1,0 +1,36 @@
+namespace writer.layout.tests
+
+test "lines wrap at spaces and the caret follows" {
+    provide { writer.layout.Ruler.Fixed } {
+        let d = writer.doc.parse("+++\n+++\n\nword word word word word\n\n- item\n")
+        let p = writer.layout.Page {}
+        // 10 characters of 9.25 points fit.
+        p.update(d, 93.0, 0) { _ => .None }
+        assert p.laid.len() == 2
+        assert p.laid[0].lines.len() == 3
+        assert p.laid[0].lines[1].from == 10
+        let (x, y, _) = p.caret(writer.edit.Pos { block: 0, at: 10 })
+        assert x == 0.0 && y == 31.5
+        assert p.hit(d, 0.0, 40.0).at == 10
+        assert p.hit(d, 500.0, 5.0).at == 9
+        let down = p.vertical(d, writer.edit.Pos { block: 0, at: 3 }, 27.75, true)
+        assert down.at == 13
+        assert p.line_edge(d, down, true).at == 19
+        assert p.line_edge(d, down, false).at == 10
+        assert p.hit(d, 0.0, 9999.0).block == 1
+    }
+}
+
+test "only changed blocks are laid out again" {
+    provide { writer.layout.Ruler.Fixed } {
+        let e = writer.edit.Ed.open(writer.doc.parse("+++\n+++\n\na\n\nb\n\nc\n"))
+        let p = writer.layout.Page {}
+        p.update(e.doc, 200.0, 0) { _ => .None }
+        let was = p.tops[2]
+        e.select(writer.edit.Pos { block: 1, at: 1 }, false)
+        e.enter()
+        p.update(e.doc, 200.0, 0) { _ => .None }
+        assert p.laid.len() == 4
+        assert p.tops[3] > was
+    }
+}

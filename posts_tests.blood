@@ -1,0 +1,13 @@
+namespace writer.posts
+
+test "dates and slugs" {
+    assert iso(1_798_204_455_123_000_000) == "2026-12-25T13:14:15.123Z"
+    assert slugify("Zürich: what's next?  (Part 2)") == "zurich-what-s-next-part-2"
+}
+
+test "front matter is read and changed in place" {
+    let front = "+++\ntitle = \"A \\\"b\\\"\"\ndraft = true\n+++\n"
+    assert front_value(front, "title") == "A \"b\""
+    assert set_front(front, "draft", "false") == "+++\ntitle = \"A \\\"b\\\"\"\ndraft = false\n+++\n"
+    assert set_front(front, "slug", "\"x\"") == "+++\ntitle = \"A \\\"b\\\"\"\ndraft = true\nslug = \"x\"\n+++\n"
+}

@@ -1,0 +1,25 @@
+/// `writer --roundtrip DIR`: reads every post and writes it back twice, once untouched and once
+/// with every block rebuilt from its text and marks. Changes nothing on disk.
+namespace writer.roundtrip
+
+pub fn run(dir: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let files: u64 = 0
+    let blocks: u64 = 0
+    let broken: u64 = 0
+    let changed: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".md") { continue }
+        let text = std.sys.Fs.read_text(std.path.join(dir, e.name))?
+        let d = writer.doc.parse(text)
+        files += 1
+        blocks += d.blocks.len()
+        if d.write() != text { broken += 1; std.sys.Stdio.eprintln("NOT THE SAME: ${e.name}") }
+        for b in mut d.blocks {
+            b.dirty = true
+            let now = b.source()
+            if now != b.raw { changed += 1; std.sys.Stdio.eprintln("${e.name}\n  - ${b.raw}\n  + $now") }
+        }
+    }
+    std.sys.Stdio.eprintln("$files posts, $blocks blocks: $broken posts differ untouched, $changed blocks differ when rebuilt")
+    broken
+}

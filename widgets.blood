@@ -1,0 +1,168 @@
+/// The window's colours and small parts: buttons, switches, choices and floating panels.
+namespace writer.app
+
+@derive(Copy)
+pub struct Look {
+    pub paper: ui.Color
+    pub side: ui.Color
+    pub raised: ui.Color
+    pub text: ui.Color
+    pub heading: ui.Color
+    pub muted: ui.Color
+    pub line: ui.Color
+    pub chip: ui.Color
+    pub select: ui.Color
+    pub hover: ui.Color
+    pub hit: ui.Color
+    pub new: ui.Color
+    pub old: ui.Color
+    pub bad: ui.Color
+}
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+pub fn look(dark: bool) -> Look {
+    if dark {
+        Look { paper: rgb(0x181818), side: rgb(0x1f1f1f), raised: rgb(0x242424), text: rgb(0xbdbdbd), heading: rgb(0xf0f0f0), muted: rgb(0xa7a7a7)
+            line: rgb(0x393939), chip: rgb(0x262626), select: rgb(0x3a4a5e), hover: rgb(0x2f2f2f), hit: rgb(0x5c4d12), new: rgb(0x1f3d2a), old: rgb(0x452424), bad: rgb(0xfb9890) }
+    } else {
+        Look { paper: rgb(0xffffff), side: rgb(0xf7f7f6), raised: rgb(0xffffff), text: rgb(0x4a4a4a), heading: rgb(0x1a1a1a), muted: rgb(0x686868)
+            line: rgb(0xdedede), chip: rgb(0xf5f5f4), select: rgb(0xcfe2fb), hover: rgb(0xf0f0ef), hit: rgb(0xfdeea9), new: rgb(0xd9f0e0), old: rgb(0xfbe4e4), bad: rgb(0xb42318) }
+    }
+}
+
+pub const PLAIN: u8 = 0
+pub const MEDIUM: u8 = 1
+pub const SEMI: u8 = 2
+
+fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+    v.text(key, text, st)
+}
+
+/// Text that wraps to the width it is given.
+fn para(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, PLAIN) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+@derive(Copy, Eq)
+pub enum Btn { Plain, Strong, Quiet }
+
+fn btn(mut v: ui.View<Msg>, k: Look, key: str, label: str, kind: Btn, on: bool, move msg: Msg) {
+    let look = ui.Style {
+        font: ui.Font.sized(13.0, if kind is .Strong { MEDIUM } else { PLAIN })
+        color: .Some(if kind is .Strong { k.paper } else { k.heading })
+        bg: .Some(if kind is .Strong { k.heading } else { ui.Color.clear() })
+        border_w: if kind is .Plain { 1.0 } else { 0.0 }
+        border: .Some(k.line)
+        radius: 8.0
+        pad: ui.Insets.xy(if kind is .Quiet { 8.0 } else { 12.0 }, 6.0)
+    }
+    if on {
+        look.hover_bg = .Some(if kind is .Strong { k.text } else { k.hover })
+        let st = v.style(look)
+        v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+    } else {
+        look.opacity = 0.45
+        tag(mut v, key, label, look, .Hug)
+    }
+}
+
+/// Text on its own ground. A text node alone paints no ground, so a box around it does.
+fn tag(mut v: ui.View<Msg>, key: str, text: str, look: ui.Style, w: ui.Sizing) {
+    let box = v.style(look)
+    let font = v.style(ui.Style { color: look.color, font: look.font })
+    v.row(key, ui.Box { style: box, w, h: .Hug }) { mut v => v.text_box("text", text, w, .Hug, font) }
+}
+
+/// A square button with one of the Mac's symbols.
+fn icon(mut v: ui.View<Msg>, k: Look, key: str, label: str, symbol: str, lit: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 } }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.sized(0.0, PLAIN), bg: .Some(if lit { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover), radius: 7.0 })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        let over = v.style(ui.Style { pad: ui.Insets.all(6.0) })
+        v.col("over", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", symbol, 18.0, 14.0, MEDIUM, ui.IconTint.Color { color: if lit { k.heading } else { k.muted } })
+        }
+    }
+}
+
+/// One of a few choices, side by side.
+fn choice(mut v: ui.View<Msg>, k: Look, key: str, labels: [str], now: u64, what: Choice) {
+    let st = v.style(ui.Style { bg: .Some(k.chip), radius: 8.0, pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+        for i in 0..labels.len() {
+            let one = v.style(ui.Style {
+                font: ui.Font.aligned(12.5, if i == now { MEDIUM } else { PLAIN }, .Center)
+                color: .Some(if i == now { k.heading } else { k.muted })
+                bg: .Some(if i == now { k.raised } else { ui.Color.clear() })
+                border_w: if i == now { 1.0 } else { 0.0 }, border: .Some(k.line)
+                radius: 6.5, pad: ui.Insets.xy(4.0, 5.0)
+            })
+            v.button_box(labels[i], labels[i], .Fill, .Fill, one, .Set { what, i })
+        }
+    }
+}
+
+fn flip(mut v: ui.View<Msg>, k: Look, key: str, label: str, on: bool, what: Flip) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 5.0, 34.0, 20.0), pin_x: .End, fill: if on { k.heading } else { k.line }, radius: 10.0 })
+        v.paint_rect(ui.PaintRect { at: ui.Rect.new(if on { -2.0 } else { -16.0 }, 7.0, 16.0, 16.0), pin_x: .End, fill: k.paper, radius: 8.0 })
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(13.0, PLAIN), color: .Some(k.heading), pad: ui.Insets.xy(0.0, 7.0) })
+        v.button_box("action", label, .Fill, .Fill, st, .Turn { what })
+        v.describe_switch(on)
+    }
+}
+
+fn dot(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), radius: size / 2.0 })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size } })
+}
+
+fn rule(mut v: ui.View<Msg>, key: str, k: Look) {
+    let st = v.style(ui.Style { bg: .Some(k.line) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+/// What lies behind a panel: nothing, a sheet of glass that catches a click outside, or a shade.
+@derive(Copy, Eq)
+pub enum Behind { Open, Glass, Shade }
+
+/// A panel `w` wide with its corner at `x`, `y`, above everything else.
+fn float(mut v: ui.View<Msg>, k: Look, key: str, x: f32, y: f32, w: f32, pad: f32, behind: Behind, body: |mut ui.View<Msg>| -> ()) {
+    let top = v.style(ui.Style { overlay: true, blocks_input: !(behind is .Open) })
+    v.stack(key, ui.Box { style: top, w: .Fill, h: .Fill }) { mut v =>
+        if !(behind is .Open) {
+            // The window's own shortcuts rest while a panel covers it.
+            v.key(.Escape, ui.Mods {}, .Shut)
+            v.key(.Enter, ui.Mods {}, .Go)
+            v.key(.Enter, ui.Mods { cmd: true }, .Go)
+            v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Do { cmd: .Quit })
+            let shade = v.style(ui.Style { bg: .Some(if behind is .Shade { rgb(0x000000).with_alpha(0.22) } else { ui.Color.clear() }) })
+            v.rect("behind", ui.Box { style: shade, w: .Fill, h: .Fill })
+            v.on_click(Msg.Shut)
+            v.decorative()
+        }
+        v.row("across", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(k.raised), border_w: 1.0, border: .Some(k.line), radius: 11.0
+                pad: ui.Insets.all(pad), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.16
+            })
+            v.col("panel", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, gap: 10.0 }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// The panel's text field.
+fn line_field(mut v: ui.View<Msg>, k: Look, label: str, value: str) {
+    let id = v.scope_id().child("text")
+    let st = v.style(ui.Style { font: ui.Font.sized(13.5, PLAIN), color: .Some(k.heading), bg: .Some(k.paper), border_w: 1.0, border: .Some(k.line), radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), focus_for: id })
+    v.field("text", label, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }) { move text => Msg.Field { text } }
+}
+
+/// Buttons at the right end of a panel.
+fn foot(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v => body(mut v) }
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- App icon: the Lucide "droplet" icon (lucide-static 1.96.0, ISC licence) on a neutral square,
+       in the size and corner radius of a standard macOS icon. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#171717"/>
+  <g transform="translate(252 252) scale(21.6667)" fill="none" stroke="#fafafa" stroke-width="2"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5S5 13 5 15a7 7 0 0 0 7 7"/>
+  </g>
+</svg>

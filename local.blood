@@ -1,0 +1,113 @@
+/// The checks that need no model: repeated words, spaces, dashes, wordy phrases and long sentences.
+/// The rules and their words are writer-app's.
+namespace writer.local
+
+@derive(Eq, Show)
+pub struct Found { pub from: u64, pub to: u64, pub category: str, pub kind: str, pub replacement: Option<str>, pub why: str }
+
+priv const WORDY: [(str, str); 19] = [
+    ("in order to", "to"), ("due to the fact that", "because"), ("owing to the fact that", "because"), ("in spite of the fact that", "although"),
+    ("in the event that", "if"), ("at this point in time", "now"), ("prior to", "before"), ("with regard to", "about"), ("is able to", "can"),
+    ("are able to", "can"), ("a large number of", "many"), ("the majority of", "most"), ("utilize", "use"), ("utilizes", "uses"), ("utilized", "used"),
+    ("utilise", "use"), ("facilitate", "help"), ("commence", "start"), ("approximately", "about"),
+]
+
+priv const WORN: str = " additionally bolster bolsters bolstered bolstering crucial crucially delve delves delved delving enduring enhance enhances enhanced enhancing foster fosters fostered fostering garner garners garnered garnering interplay intricate intricacies meticulous meticulously multifaceted pivotal showcase showcases showcased showcasing tapestry testament underscore underscores underscored underscoring vibrant seamless seamlessly transformative unleash unleashes unleashed unleashing realm game-changer cutting-edge groundbreaking "
+
+priv fn wordy(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 128 }
+
+priv fn like(model: str, word: str) -> str {
+    let b = model.byte(0)
+    if b >= 'A' && b <= 'Z' { let up: [u8; 1] = [word.byte(0) - 32]; "${std.text.from_utf8_slice(up) ?? ""}${word[1..word.len()]}" } else { word.clone() }
+}
+
+pub fn check(b: writer.doc.Block) -> Vec<Found> {
+    let out: Vec<Found> = []
+    if !(b.kind is .Para | .Quote | .Bullet | .Number | .Head(_)) { return out }
+    let t = b.text
+    let low = std.text.lower(t)
+    // Only when no letter changed its length may the two be compared by position.
+    if low.len() != t.len() { return out }
+    let words: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if !wordy(t.byte(i)) { i += 1; continue }
+        let from = i
+        while i < t.len() && (wordy(t.byte(i)) || (t.byte(i) == '-' && i + 1 < t.len() && wordy(t.byte(i + 1)) && t.byte(i + 1) < 128)) { i += 1 }
+        words.push((from, i))
+    }
+    for k in 0..words.len() {
+        let (from, to) = words[k]
+        if k > 0 {
+            let (a, z) = words[k - 1]
+            let word = low[a..z].clone()
+            if t[z..from].trim() == "" && word == low[from..to] && word != "that" && word != "had" && !(word.byte(0) >= '0' && word.byte(0) <= '9') {
+                out.push(Found { from: a, to, category: "correctness", kind: "Repeated word", replacement: .Some(t[a..z].clone()), why: "\"${t[a..z]}\" appears twice in a row." })
+            }
+        }
+        if WORN.contains(" ${low[from..to]} ") { out.push(Found { from, to, category: "ai", kind: "Overused word", replacement: .None, why: "Readers link this word with AI-written text. Use a plainer word or say the thing directly." }) }
+    }
+    for (phrase, plain) in WORDY {
+        let at = low.find_from(phrase, 0) ?? low.len()
+        while at < low.len() {
+            let to = at + phrase.len()
+            if (at == 0 || !wordy(low.byte(at - 1))) && (to == low.len() || !wordy(low.byte(to))) {
+                out.push(Found { from: at, to, category: "clarity", kind: if phrase.contains(" ") { "Wordy phrase" } else { "Simpler word" }, replacement: .Some(like(t[at..to], plain)), why: "\"$plain\" says the same in fewer or plainer words." })
+            }
+            at = low.find_from(phrase, to) ?? low.len()
+        }
+    }
+    i = 0
+    while i < t.len() {
+        if t.byte(i) == ' ' && i > 0 && i + 1 < t.len() {
+            let from = i
+            while i < t.len() && t.byte(i) == ' ' { i += 1 }
+            if i == t.len() { break }
+            let next = t.byte(i)
+            if (next == ',' || next == '.' || next == ';' || next == ':' || next == '!' || next == '?') && (i + 1 == t.len() || t.byte(i + 1) == ' ') { out.push(Found { from, to: i, category: "correctness", kind: "Space before punctuation", replacement: .Some(""), why: "Punctuation follows the word directly." }) }
+            else if i - from > 1 { out.push(Found { from, to: i, category: "correctness", kind: "Extra space", replacement: .Some(" "), why: "Use one space between words." }) }
+            continue
+        }
+        // An en dash or em dash.
+        if t.byte(i) == 226 && i + 2 < t.len() && t.byte(i + 1) == 128 && (t.byte(i + 2) == 147 || t.byte(i + 2) == 148) {
+            let from = i
+            let to = i + 3
+            let digits = from > 0 && to < t.len() && t.byte(from - 1) >= '0' && t.byte(from - 1) <= '9' && t.byte(to) >= '0' && t.byte(to) <= '9'
+            if digits { out.push(Found { from, to, category: "consistency", kind: "Range dash", replacement: .Some("-"), why: "The post writes ranges with a hyphen, as in 10-15%." }) }
+            else {
+                while from > 0 && t.byte(from - 1) == ' ' { from -= 1 }
+                while to < t.len() && t.byte(to) == ' ' { to += 1 }
+                out.push(Found { from, to, category: "ai", kind: "Dash", replacement: .Some(", "), why: "Dashes mark text as machine-written here. Use a comma, a colon, parentheses or a new sentence." })
+            }
+            i = to
+            continue
+        }
+        i += 1
+    }
+    if b.kind is .Para | .Quote {
+        let from: u64 = 0
+        let count: u64 = 0
+        let k: u64 = 0
+        i = 0
+        while i <= t.len() {
+            let ends = i == t.len() || ((t.byte(i) == '.' || t.byte(i) == '!' || t.byte(i) == '?') && (i + 1 == t.len() || t.byte(i + 1) == ' ' || t.byte(i + 1) == '\n'))
+            if ends {
+                count = 0
+                for w in words { if w.0 >= from && w.1 <= i { count += 1 } }
+                let to = if i < t.len() { i + 1 } else { i }
+                while from < to && t.byte(from) == ' ' { from += 1 }
+                if count > 35 { out.push(Found { from, to, category: "clarity", kind: "Long sentence", replacement: .None, why: "This sentence has $count words. Split it, or cut words a reader does not need." }) }
+                from = to
+                k += 1
+            }
+            i += 1
+        }
+    }
+    // Nothing inside code, footnote marks or shortcodes.
+    [f.clone() for f in out if !in_source(b, f.from, f.to)]
+}
+
+priv fn in_source(b: writer.doc.Block, from: u64, to: u64) -> bool {
+    for m in b.marks { if m.kind is .Lit | .Code && m.from < to && m.to > from && !(from <= m.from && to >= m.to) { return true } }
+    false
+}

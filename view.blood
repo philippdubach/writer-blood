@@ -1,0 +1,350 @@
+/// Draws the window: the sidebar, the bar and the page.
+namespace writer.app
+
+fn tone(k: Look, t: writer.layout.Tone) -> ui.Color {
+    match t { .Text => k.text, .Heading | .Link | .Added => k.heading, .Muted | .Source | .Removed => k.muted }
+}
+
+/// Paints the lines of `l` whose block corner is at `x`, `y`.
+fn paint_block(mut v: ui.View<Msg>, k: Look, l: writer.layout.Laid, text: str, x: f32, y: f32, view_h: f32) {
+    for line in l.lines {
+        let top = y + l.top + line.y
+        if top > view_h || top + line.h < 0.0 { continue }
+        let start = l.pos[line.from]
+        for s in l.segs {
+            let from = if s.from > line.from { s.from } else { line.from }
+            let to = if s.to < line.to { s.to } else { line.to }
+            if to <= from { continue }
+            let left = x + l.x + l.pos[from] - start
+            let wide = l.pos[to] - l.pos[from]
+            let base = top + line.base
+            v.paint_text(text[from..to], ui.PaintText {
+                at: ui.Rect.new(left, base - s.asc - 1.0, wide + 8.0, s.asc + s.desc + 2.0)
+                color: tone(k, s.tone)
+                font: ui.Font.sized(s.size, s.face)
+            })
+        }
+    }
+}
+
+/// Calls for one rectangle on each line that `from..to` touches: left, top of the line, width, baseline.
+fn spans_of(l: writer.layout.Laid, from: u64, to: u64, x: f32, y: f32) -> Vec<(f32, f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32, f32)> = []
+    for line in l.lines {
+        let f = if from > line.from { from } else { line.from }
+        let t = if to < line.to { to } else { line.to }
+        if t <= f { continue }
+        let top = y + l.top + line.y
+        out.push((x + l.x + l.pos[f] - l.pos[line.from], top, l.pos[t] - l.pos[f], top + line.base))
+    }
+    out
+}
+
+/// Code backgrounds, underlines and lines through the text.
+fn paint_styles(mut v: ui.View<Msg>, k: Look, l: writer.layout.Laid, x: f32, y: f32) {
+    for s in l.segs {
+        let diff = s.tone is .Added | .Removed
+        if !(s.chip || s.link || s.strike || diff) { continue }
+        for (left, top, wide, base) in spans_of(l, s.from, s.to, x, y) {
+            if diff { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, base - s.asc - 1.0, wide, s.asc + s.desc + 2.0), fill: if s.tone is .Added { k.new } else { k.old }, radius: 3.0 }) }
+            if s.chip { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 3.0, base - s.asc - 2.0, wide + 6.0, s.asc + s.desc + 4.0), fill: k.chip, radius: 4.0 }) }
+            if s.link { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, base + 3.0, wide, 1.0), fill: k.muted.with_alpha(0.6) }) }
+            if s.strike { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, base - s.size * 0.27, wide, 1.0), fill: k.muted }) }
+            let _ = top
+        }
+    }
+}
+
+fn dots(mut v: ui.View<Msg>, left: f32, y: f32, wide: f32, color: ui.Color) {
+    let at = left
+    while at + 2.0 <= left + wide { v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, y, 2.0, 2.0), fill: color, radius: 1.0 }); at += 4.0 }
+}
+
+pub fn category_color(name: str) -> ui.Color {
+    for (id, _, c) in CATEGORIES { if id == name { return rgb(c) } }
+    rgb(0x686868)
+}
+
+/// Everything behind the text of block `i`, whose corner is at `x`, `y`.
+fn paint_under(mut v: ui.View<Msg>, a: App, k: Look, i: u64, x: f32, y: f32) {
+    let l = a.page.laid[i]
+    let b = a.ed.block(i)
+    let col = a.column()
+    if a.check_open {
+        // Paragraphs that Pangram took for machine-written.
+        if a.verdict is .Some(d) { for f in d.flagged { if f.id == i { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 12.0, y - 6.0, col + 24.0, l.h + 12.0), fill: rgb(if f.kind == "ai" { 0xdb2777 } else { 0xd97706 }).with_alpha(0.08), radius: 6.0 }) } } }
+    }
+    if b.kind is .Rule && !(a.focused && a.ed.sel.head.block == i) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + l.h / 2.0, col, 1.0), fill: k.line }); return }
+    if l.folded {
+        let left = x + std.f32.round((col - l.art_w) / 2.0)
+        let name = arg_of(b.text, "src")
+        for p in a.pics { if p.name == name && !(p.state is .Ready) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, y, l.art_w, l.art_h), fill: k.chip, radius: 6.0 }) } }
+        let first = a.ed.sel.first().block
+        let last = a.ed.sel.last().block
+        if !a.ed.sel.is_empty() && i >= first && i <= last { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 4.0, y - 4.0, l.art_w + 8.0, l.art_h + 8.0), fill: k.select, radius: 6.0 }) }
+        return
+    }
+    if b.kind.is_source() && !(b.kind is .Rule) {
+        v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + l.top - 10.0, col, l.h - l.top + 10.0), fill: k.chip, radius: 6.0 })
+    }
+    if b.kind is .Quote { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, l.h), fill: k.line }) }
+    for h in a.hits { if h.0 == i { for (left, top, wide, _) in spans_of(l, h.1, h.2, x, y) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 1.0, top + 3.0, wide + 2.0, l.lines[0].h - 6.0), fill: k.hit, radius: 3.0 }) } } }
+    let first = a.ed.sel.first()
+    let last = a.ed.sel.last()
+    if !a.ed.sel.is_empty() && i >= first.block && i <= last.block {
+        let from = if i == first.block { first.at } else { 0 }
+        let to = if i == last.block { last.at } else { b.text.len() }
+        for line in l.lines {
+            if from > line.to || to < line.from { continue }
+            let f = if from > line.from { from } else { line.from }
+            let t = if to < line.to { to } else { line.to }
+            // A little extra shows that the selection runs on past the end of the line.
+            let more: f32 = if to > line.to || i < last.block { 6.0 } else { 0.0 }
+            let wide = l.pos[t] - l.pos[f] + more
+            if wide > 0.0 { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.x + l.pos[f] - l.pos[line.from], y + l.top + line.y, wide, line.h), fill: k.select }) }
+        }
+    }
+    paint_styles(mut v, k, l, x, y)
+    let caret = a.ed.sel.head
+    for (from, to) in a.spell.lookup(b.rev) ?? [] {
+        // The word being typed is not wrong yet.
+        if to > b.text.len() || (caret.block == i && from <= caret.at && caret.at <= to) { continue }
+        for (left, _, wide, base) in spans_of(l, from, to, x, y) { dots(mut v, left, base + 3.0, wide, rgb(0xdc2626)) }
+    }
+    if a.check_open {
+        for n in 0..a.marks.len() {
+            let m = a.marks[n]
+            if m.block != i || (a.filter != "" && m.category != a.filter) { continue }
+            let c = category_color(m.category)
+            let on = a.active is .Some(z) && z == n
+            for (left, top, wide, base) in spans_of(l, m.from, m.to, x, y) {
+                if on { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + 3.0, wide, l.lines[0].h - 6.0), fill: c.with_alpha(0.14), radius: 3.0 }) }
+                v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, base + 3.0, wide, 1.5), fill: c })
+            }
+        }
+    }
+}
+
+fn draw_page(mut v: ui.View<Msg>, a: App, k: Look) {
+    let paper = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
+    v.stack("page", ui.Box { style: paper, w: .Fill, h: .Fill }) { mut v =>
+        let x = a.left()
+        let top = TOP - a.scroll
+        let first = a.page.block_at(a.scroll - TOP)
+        let n = a.page.laid.len()
+        let i = first
+        let caret = a.ed.sel.head
+        while i < n && top + a.page.tops[i] < a.view_h() { paint_under(mut v, a, k, i, x, top + a.page.tops[i]); i += 1 }
+        if caret.block < n {
+            let (cx, cy, ch) = a.page.caret(caret)
+            let b = a.ed.block(caret.block)
+            if b.text == "" && a.composing == "" {
+                let hint = if b.kind is .Head(0) { "Title" } else if a.prefs.hints && a.focused && b.kind is .Para && a.show is .Rich { "Type / for blocks" } else { "" }
+                let size = if b.kind is .Head(0) { 39.0 } else { 18.5 }
+                if hint != "" { v.paint_text(hint, ui.PaintText { at: ui.Rect.new(x + cx, top + cy, 500.0, ch), color: k.muted.with_alpha(0.55), font: ui.Font.sized(size, if b.kind is .Head(0) { writer.layout.SERIF_BOLD } else { writer.layout.SERIF }) }) }
+            }
+            if a.focused && a.caret_on && a.ed.sel.is_empty() && !a.page.laid[caret.block].folded {
+                v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + cx - 1.0, top + cy + ch * 0.12, 2.0, ch * 0.76), fill: k.heading })
+            }
+        }
+        for j in first..i {
+            let l = a.page.laid[j]
+            let b = a.ed.block(j)
+            let y = top + a.page.tops[j]
+            if j == 0 && b.kind is .Head(0) { v.paint_text(pretty(a.date), ui.PaintText { at: ui.Rect.new(x, y + l.h + 8.0, 300.0, 18.0), color: k.muted, font: ui.Font.sized(12.5, PLAIN) }) }
+            if l.folded || (b.kind is .Rule && !(a.focused && caret.block == j)) { continue }
+            let mark = match b.kind { .Bullet => "•", .Number | .Foot => b.pre.trim(), _ => "" }
+            if mark != "" {
+                let asc = if l.segs.len() > 0 { l.segs[0].asc } else { 14.0 }
+                let size: f32 = if b.kind is .Foot { 12.5 } else { writer.layout.BODY }
+                let face = if b.kind is .Foot { PLAIN } else { writer.layout.SERIF }
+                v.paint_text(mark, ui.PaintText { at: ui.Rect.new(x + l.x - 26.0, y + l.top + l.lines[0].base - asc - 1.0, 60.0, size * 1.4), color: k.muted, font: ui.Font.sized(size, face) })
+            }
+            paint_block(mut v, k, l, b.text, x, y, a.view_h())
+        }
+        if a.composing != "" && caret.block < n {
+            // Text that an input method has not finished yet stands on the caret.
+            let (cx, cy, ch) = a.page.caret(caret)
+            let font = ui.Font.sized(writer.layout.BODY, writer.layout.SERIF)
+            let wide = v.measure_text(a.composing, font)
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + cx, top + cy + 2.0, wide + 2.0, ch - 4.0), fill: k.select })
+            v.paint_text(a.composing, ui.PaintText { at: ui.Rect.new(x + cx, top + cy, wide + 20.0, ch), color: k.heading, font })
+        }
+        let long = a.max_scroll()
+        if long > 0.0 {
+            let room = a.view_h() - 8.0
+            let tall = std.f32.max(36.0, room * a.view_h() / (a.view_h() + long))
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.area() - 10.0, 4.0 + (room - tall) * a.scroll / long, 6.0, tall), fill: k.muted.with_alpha(if a.drag is .Bar { 0.6 } else { 0.28 }), radius: 3.0 })
+        }
+        // A picture is a node, not paint. Its column ends where the picture ends, so one that starts
+        // above the page's edge is pushed up by its own height.
+        for j in first..i {
+            let l = a.page.laid[j]
+            if l.art_h <= 0.0 { continue }
+            let y = top + a.page.tops[j]
+            let name = arg_of(a.ed.block(j).text, "src")
+            for p in a.pics {
+                if p.name != name || !(p.state is .Ready) || y + l.art_h <= 1.0 { continue }
+                v.col_at("art", j, ui.Box { w: .Fill, h: .Fixed { pt: y + l.art_h }, justify: .End, pad: ui.Insets { left: x + std.f32.round((a.column() - l.art_w) / 2.0) } }) { mut v =>
+                    v.image("picture", ui.Size { w: l.art_w, h: l.art_h }, ui.ImageId { raw: p.id.to_u32() })
+                }
+                break
+            }
+        }
+    }
+    v.on_input({ move e => match e.kind {
+        .Mods | .KeyUp { .. } => .Pass
+        .Key { key, .. } => if key is .Escape || key is .F { .. } || (key is .Tab && a.show is .Rich && a.slash().len() == 0) { .Pass } else { .Send(Msg.Page { e: move e }) }
+        _ => .Send(Msg.Page { e: move e })
+    } })
+}
+
+/// 2026-12-13 as 13 December 2026.
+fn pretty(d: str) -> str {
+    if d.len() < 10 { return d.clone() }
+    let m = std.num.parse_u64(d[5..7]) ?? return d.clone()
+    let day = std.num.parse_u64(d[8..10]) ?? return d.clone()
+    if m < 1 || m > 12 { return d.clone() }
+    "$day ${MONTHS[m - 1]} ${d[0..4]}"
+}
+
+fn draw_side(mut v: ui.View<Msg>, a: App, k: Look) {
+    let st = v.style(ui.Style { bg: .Some(k.side) })
+    v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDE }, h: .Fill }) { mut v =>
+        v.spacer("top", .Fill, .Fixed { pt: BAR })
+        v.scroll("posts", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 24.0 } }) { mut v =>
+            for n in 0..a.rows.len() {
+                match a.rows[n] {
+                    .Year { name, count, open } => {
+                        let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(k.hover) })
+                        v.row_at("year", n, ui.Box { style: row, w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            v.system_symbol("fold", if open { "chevron.down" } else { "chevron.right" }, 14.0, 10.0, SEMI, ui.IconTint.Color { color: k.muted })
+                            words(mut v, "name", name, 13.0, SEMI, k.heading)
+                            v.space()
+                            words(mut v, "count", "$count", 12.0, PLAIN, k.muted)
+                        }
+                        v.on_click(Msg.Fold { year: name.clone() })
+                    }
+                    .Month { name } => {
+                        v.row_at("month", n, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .End, pad: ui.Insets { left: 28.0, bottom: 4.0 } }) { mut v => words(mut v, "name", name, 12.0, MEDIUM, k.muted) }
+                    }
+                    .Post { i, title } => {
+                        let p = a.posts[i]
+                        let on = p.file == a.file
+                        let row = v.style(ui.Style { radius: 7.0, bg: if on { .Some(k.hover) } else { .None }, hover_bg: .Some(k.hover) })
+                        v.row_at("post", n, ui.Box { style: row, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 28.0, right: 10.0 } }) { mut v =>
+                            words(mut v, "title", title, 13.0, if on { MEDIUM } else { PLAIN }, if on { k.heading } else { k.text })
+                            v.space()
+                            if p.draft { dot(mut v, "draft", 7.0, rgb(0xd97706)) }
+                            if p.unlisted { dot(mut v, "unlisted", 7.0, rgb(0xa1a1aa)) }
+                        }
+                        v.on_click(Msg.Open { file: p.file.clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn one_count(s: writer.stats.Stats, kind: str) -> str {
+    match kind {
+        "characters" => writer.stats.num(s.characters), "paragraphs" => writer.stats.num(s.paragraphs)
+        "reading" => writer.stats.duration(s.words, 238), _ => writer.stats.num(s.words)
+    }
+}
+
+/// The number in the bar: the one the user picked, and the selection's part of it.
+pub fn count_line(a: App) -> str {
+    let n = a.stats
+    let part = a.part
+    let unit = match a.prefs.count { "characters" => "characters", "paragraphs" => "paragraphs", "reading" => "read", _ => "words" }
+    if part is .Some(s) { "${one_count(s, a.prefs.count)} of ${one_count(n, a.prefs.count)} $unit" } else { "${one_count(n, a.prefs.count)} $unit" }
+}
+
+/// The bar's buttons, from left to right: key, label with its shortcut, symbol, command.
+pub fn tools(a: App) -> Vec<(str, str, str, Cmd, bool)> {
+    [
+        ("check", "Grammar and flow (⇧⌘G)", "text.badge.checkmark", .Check, a.check_open)
+        ("rewrite", "Rewrite with Claude (⌘J)", "sparkles", .Rewrite, a.panel is .Rewrite)
+        ("front", "Front matter", "doc.text", .Front, a.show is .Front)
+        ("source", "Markdown (⇧⌘M)", "chevron.left.forwardslash.chevron.right", .Source, a.show is .Source)
+        ("preview", "Preview the blog", "globe", .Preview, a.panel is .Preview)
+        ("publish", "Publish", "icloud.and.arrow.up", .Publish, a.panel is .Publish)
+        ("settings", "Settings (⌘,)", "gearshape", .Settings, a.panel is .Settings)
+    ]
+}
+
+/// Whether saved edits or commits wait to be pushed.
+fn App.waiting(a: App) -> bool { a.git is .Some(g) && (g.files.len() > 0 || g.waiting > 0) }
+
+fn draw_bar(mut v: ui.View<Msg>, a: App, k: Look) {
+    let bar = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
+    // Without the sidebar the Mac's window buttons stand at the left end.
+    v.row("bar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: BAR }, align: .Center, gap: 2.0, pad: ui.Insets { left: if a.prefs.side { 12.0 } else { 88.0 }, right: 14.0 } }) { mut v =>
+        icon(mut v, k, "side", "Show or hide the posts", "sidebar.left", false, .Do { cmd: .Side })
+        icon(mut v, k, "new", "New draft", "square.and.pencil", false, .Do { cmd: .New })
+        if a.file != "" {
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(k.muted), hover_color: .Some(k.heading), font: ui.Font.sized(12.5, PLAIN), pad: ui.Insets.xy(8.0, 6.0), radius: 7.0, hover_bg: .Some(k.hover) })
+            v.button_box("file", a.name, .Hug, .Fixed { pt: 28.0 }, st, .Do { cmd: .Reveal })
+        }
+        if a.unsaved { dot(mut v, "unsaved", 7.0, rgb(0xd97706)) }
+        v.space()
+        if a.show is .Rich && a.file != "" {
+            let st = v.style(ui.Style { color: .Some(k.muted), hover_color: .Some(k.heading), font: ui.Font.sized(12.5, PLAIN), pad: ui.Insets.xy(8.0, 6.0), radius: 7.0, bg: .Some(if a.panel is .Stats { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover) })
+            v.button_box("count", count_line(a), .Hug, .Fixed { pt: 28.0 }, st, .Do { cmd: .Stats })
+        }
+        for (key, label, symbol, cmd, lit) in tools(a) {
+            icon(mut v, k, key, label, symbol, lit, .Do { cmd })
+        }
+        v.spacer("gap", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+        btn(mut v, k, "save", "Save", if a.unsaved { .Strong } else { .Plain }, a.unsaved, .Do { cmd: .Save })
+    }
+}
+
+/// The names of the bar's buttons, under the one the mouse is on. The toolkit's tooltip has no place of its own.
+fn draw_tips(mut v: ui.View<Msg>, a: App, k: Look) {
+    if !(a.panel is .None) { return }
+    let bar = ui.key("root").child("base").child("main").child("bar")
+    let list: Vec<(str, str)> = [("side", "Show or hide the posts (⌘\\)"), ("new", "New draft (⌘N)"), ("file", "Show in Finder")]
+    for (key, label, _, _, _) in tools(a) { list.push((key.clone(), label.clone())) }
+    for i in 0..list.len() {
+        let (key, label) = list[i]
+        if !v.hover_within(bar.child(key)) { continue }
+        let wide = v.measure_text(label, ui.Font.sized(12.0, PLAIN)) + 18.0
+        let start = a.side_w() + if a.prefs.side { 12.0 } else { 88.0 }
+        // The right group ends with Save (about 56 wide), then come the buttons 32 apart.
+        let mid = if i < 2 { start + 15.0 + 32.0 * i.to_f32() } else if i == 2 { start + 110.0 } else { a.w - (if a.check_open { CHECK } else { 0.0 }) - 14.0 - 56.0 - 10.0 - 32.0 * (list.len() - i).to_f32() + 17.0 }
+        let x = std.f32.min(a.w - wide - 8.0, std.f32.max(8.0, mid - wide / 2.0))
+        let top = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.row("tip", ui.Box { style: top, w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: BAR - 4.0 } }) { mut v =>
+            tag(mut v, "label", label, ui.Style { bg: .Some(k.heading), color: .Some(k.paper), radius: 6.0, font: ui.Font.sized(12.0, PLAIN), pad: ui.Insets.xy(9.0, 4.0) }, .Hug)
+        }
+        return
+    }
+}
+
+pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
+    let k = look(a.dark)
+    let one: Vec<u32> = ['s', 'n', 'f', 'g', ',', '\\', 'k', 'j', 'q']
+    for ch in one { if chord(ch, ui.Mods { cmd: true }) is .Some(cmd) { v.key(.Char { ch }, ui.Mods { cmd: true }, .Do { cmd }) } }
+    let two: Vec<u32> = ['g', 'm', 'G', 'M']
+    for ch in two { if chord(ch, ui.Mods { cmd: true, shift: true }) is .Some(cmd) { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, .Do { cmd }) } }
+    v.key(.Escape, ui.Mods {}, .Shut)
+    if !(a.panel is .None) {
+        v.key(.Enter, ui.Mods {}, .Go)
+        v.key(.Enter, ui.Mods { cmd: true }, .Go)
+        if a.panel is .Find { v.key(.Enter, ui.Mods { shift: true }, .Do { cmd: .Back }) }
+    }
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("base", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if a.prefs.side { draw_side(mut v, a, k) }
+            v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_bar(mut v, a, k)
+                draw_page(mut v, a, k)
+            }
+            if a.check_open { draw_check(mut v, a, k) }
+        }
+        draw_panels(mut v, a, k)
+        draw_tips(mut v, a, k)
+    }
+}

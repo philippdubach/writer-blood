@@ -1,0 +1,17 @@
+Package {
+    name: "writer"
+    version: "0.1.0"
+    entry: "writer.main"
+    caps: [.Env, .Fs, .Process, .Stdio, .Clock]
+    ffi: Ffi {
+        symbols: ["writer_mac_*"]
+        macos: Link { c_sources: ["mac/writer_mac.m"], c_flags: ["-std=c23", "-fobjc-arc", "-Wall"], frameworks: ["AppKit"] }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
+    ]
+}

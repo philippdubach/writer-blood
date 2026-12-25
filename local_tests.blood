@@ -1,0 +1,16 @@
+namespace writer.local.tests
+
+fn kinds(text: str) -> str {
+    let b = writer.doc.Block { kind: .Para, raw: text.clone(), gap: "" }
+    b.read()
+    let out = ""
+    for f in writer.local.check(b) { out.push("${f.kind}:${b.text[f.from..f.to]}|") }
+    out
+}
+
+test "local rules" {
+    assert kinds("In order to win, we we use the the tool.") == "Repeated word:we we|Repeated word:the the|Wordy phrase:In order to|"
+    assert kinds("A crucial point , and  more.") == "Overused word:crucial|Space before punctuation: |Extra space:  |"
+    assert kinds("From 10–15% — or so") == "Range dash:–|Dash: — |"
+    assert kinds("Nothing to see here.") == ""
+}

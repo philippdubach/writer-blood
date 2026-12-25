@@ -1,0 +1,203 @@
+/// Requests to Claude and Pangram and what comes back. The settings are the first Writer's.
+namespace writer.claude
+
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    model: str = "claude-fable-5-2"
+    effort: str = "high"
+    checkModel: str = "claude-fable-5-2"
+    checkEffort: str = "medium"
+}
+
+pub struct Model { pub id: str, pub name: str, pub note: str, pub input: f64, pub output: f64, pub read: f64 }
+
+/// Prices are dollars per million tokens.
+pub fn models() -> Vec<Model> {
+    [
+        Model { id: "claude-fable-5-2", name: "Fable 5.2", note: "strongest writer, slower", input: 8.0, output: 40.0, read: 0.2 },
+        Model { id: "claude-opus-5-5", name: "Opus 5.5", note: "close second, half the price", input: 4.0, output: 20.0, read: 0.2 },
+        Model { id: "claude-sonnet-5-5", name: "Sonnet 5.5", note: "fast and cheap", input: 2.0, output: 10.0, read: 0.1 },
+    ]
+}
+
+pub const EFFORTS: [str; 5] = ["low", "medium", "high", "xhigh", "max"]
+
+pub fn model_name(id: str) -> str {
+    for m in models() { if m.id == id { return m.name.clone() } }
+    id.clone()
+}
+
+/// One message of the talk, from the user or from Claude.
+pub struct Turn { pub mine: bool, pub parts: Vec<str> }
+
+fn commas(parts: Vec<str>) -> str {
+    let out = ""
+    for p in parts { if out != "" { out.push(",") }; out.push(p) }
+    out
+}
+
+pub fn body(model: str, effort: str, system: str, turns: Vec<Turn>) -> str {
+    let messages: Vec<str> = []
+    for t in turns {
+        let parts: Vec<str> = ["{\"type\":\"text\",\"text\":${std.json.encode(p)}}" for p in t.parts]
+        messages.push("{\"role\":\"${if t.mine { "user" } else { "assistant" }}\",\"content\":[${commas(parts)}]}")
+    }
+    "{\"model\":${std.json.encode(model)},\"max_tokens\":64000,\"stream\":true,\"system\":${std.json.encode(system)},\"messages\":[${commas(messages)}],\"output_config\":{\"effort\":${std.json.encode(effort)}},\"cache_control\":{\"type\":\"ephemeral\"},\"fallbacks\":\"default\"}"
+}
+
+@derive(Eq, Show)
+pub struct Answer {
+    pub text: str = ""
+    pub thinking: bool = false
+    pub done: bool = false
+    pub error: str = ""
+    pub model: str = ""
+    pub dollars: f64 = 0.0
+}
+
+pub fn get(v: std.json.Value, path: str) -> Option<std.json.Value> {
+    let now = v.clone()
+    for key in path.split(".") { now = now.get(key) ?? return .None }
+    .Some(move now)
+}
+
+pub fn text_of(v: std.json.Value, path: str) -> str {
+    match get(v, path) { .Some(.Str { value }) => value.clone(), _ => "" }
+}
+
+pub fn number_of(v: std.json.Value, path: str) -> f64 {
+    match get(v, path) { .Some(.Number { value }) => std.num.parse_f64(std.json.encode(std.json.Value.Number { value: value.clone() })) ?? 0.0, _ => 0.0 }
+}
+
+pub fn list_of(v: std.json.Value, path: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = get(v, path) else { return out }
+    let i: u64 = 0
+    loop { out.push(list.at(i) ?? break); i += 1 }
+    out
+}
+
+pub fn json(text: str) -> std.json.Value { std.json.decode<std.json.Value>(text) ?? std.json.Value.Null }
+
+/// Reads as much of the event stream as has arrived.
+pub fn answer(raw: str) -> Answer {
+    let a = Answer {}
+    if raw.trim().starts_with("{") {
+        // An error that came instead of a stream.
+        let v = json(raw)
+        let kind = text_of(v, "error.type")
+        a.error = if kind == "authentication_error" { "Anthropic did not accept the API key. Check it in Settings." }
+            else if kind == "rate_limit_error" { "Rate limited by Anthropic. Wait a moment and try again." }
+            else { "Anthropic answered: ${text_of(v, "error.message")}" }
+        return a
+    }
+    let usage_in: f64 = 0.0
+    let usage_made: f64 = 0.0
+    let usage_read: f64 = 0.0
+    let usage_out: f64 = 0.0
+    for line in raw.split("\n") {
+        if !line.starts_with("data: ") { continue }
+        let v = json(line[6..line.len()])
+        match text_of(v, "type") {
+            "message_start" => {
+                a.model = text_of(v, "message.model")
+                usage_in = number_of(v, "message.usage.input_tokens")
+                usage_made = number_of(v, "message.usage.cache_creation_input_tokens")
+                usage_read = number_of(v, "message.usage.cache_read_input_tokens")
+            }
+            "content_block_start" => { if text_of(v, "content_block.type") == "thinking" { a.thinking = true } }
+            "content_block_delta" => { if text_of(v, "delta.type") == "text_delta" { a.text.push(text_of(v, "delta.text")) } }
+            "message_delta" => {
+                usage_out = number_of(v, "usage.output_tokens")
+                match text_of(v, "delta.stop_reason") {
+                    "refusal" => a.error = "The model declined this request."
+                    "max_tokens" => a.error = "The answer was cut off at the token limit."
+                    _ => {}
+                }
+            }
+            "message_stop" => a.done = true
+            "error" => a.error = "Anthropic answered: ${text_of(v, "error.message")}"
+            _ => {}
+        }
+    }
+    for m in models() {
+        if m.id == a.model { a.dollars = (usage_in * m.input + usage_made * m.input * 1.25 + usage_read * m.read + usage_out * m.output) / 1000000.0 }
+    }
+    a
+}
+
+/// The instructions for a task (`check` or `rewrite`) from the settings folder, "" when there are none.
+/// The text of `style.md`, which both tasks share, takes the place of `{{style}}`.
+pub fn system(config: str, task: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$config/prompts/$task.md") ?? ""
+    let style = std.sys.Fs.read_text("$config/prompts/style.md") ?? ""
+    text.replace("{{style}}", style.trim())
+}
+
+// --- The grammar and flow check ---
+
+@derive(Eq, Show)
+pub struct Issue {
+    pub block: u64
+    pub category: str
+    pub kind: str
+    pub original: str
+    pub replacement: Option<str>
+    pub why: str
+}
+
+@derive(Eq, Show)
+pub struct Report { pub issues: Vec<Issue> = [], pub score: Option<u64> = .None, pub tones: Vec<str> = [], pub note: str = "" }
+
+/// Reads the finished lines of a check. A unit's name is `u` and its block's number.
+pub fn report(text: str, finished: bool) -> Report {
+    let r = Report {}
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if i + 1 == lines.len() && !finished { break }
+        let line = lines[i].trim().clone()
+        if !line.starts_with("{") { continue }
+        let v = json(line)
+        if get(v, "summary") is .Some(_) {
+            r.score = .Some(number_of(v, "score").to_u64())
+            for t in list_of(v, "tones") { if t is .Str { value } { r.tones.push(value.clone()) } }
+            r.note = text_of(v, "note")
+            continue
+        }
+        let unit = text_of(v, "unit")
+        if unit.len() < 2 { continue }
+        let block = std.num.parse_u64(unit[1..unit.len()]) ?? continue
+        let original = text_of(v, "original")
+        if original.trim() == "" { continue }
+        let to: Option<str> = match get(v, "replacement") { .Some(.Str { value }) => .Some(value.clone()), _ => .None }
+        if to is .Some(t) && t == original { continue }
+        r.issues.push(Issue { block, category: text_of(v, "category"), kind: text_of(v, "type"), original, replacement: to, why: text_of(v, "explanation") })
+    }
+    r
+}
+
+priv fn straight(s: str) -> str { s.replace("’", "'").replace("‘", "'").replace("“", "\"").replace("”", "\"").replace("\u{a0}", " ").replace("\n", " ") }
+
+/// Where `what` stands in `text`; straight and curly quotes count as the same.
+pub fn locate(text: str, what: str) -> Option<(u64, u64)> {
+    if what == "" { return .None }
+    let at = text.find(what) ?? text.len()
+    if at < text.len() { return .Some((at, at + what.len())) }
+    let flat = straight(what)
+    let i: u64 = 0
+    while i < text.len() {
+        // Compare character by character, each made straight first.
+        let j = i
+        let k: u64 = 0
+        while j < text.len() && k < flat.len() {
+            let next = writer.edit.next_char(text, j)
+            let c = straight(text[j..next].clone())
+            if k + c.len() > flat.len() || flat[k..k + c.len()] != c { break }
+            k += c.len()
+            j = next
+        }
+        if k == flat.len() { return .Some((i, j)) }
+        i = writer.edit.next_char(text, i)
+    }
+    .None
+}

@@ -1,0 +1,69 @@
+/// Feeds window events to the app from a text file and saves pictures of what it draws. One a line:
+///   click X Y [COUNT] | right X Y | drag X Y X2 Y2 | wheel DY | key NAME [cmd shift opt] | type TEXT | shot PATH | wait | sleep MS | open POST.md | clock
+/// A step with "@" before it is timed.
+namespace writer.script
+
+/// How the window host marks the right mouse button.
+priv const RIGHT: u64 = 65536
+
+priv fn post(host: u64, kind: u32, mods: u64, x: f32, y: f32) needs { ui.WindowHost } {
+    let _ = ui.WindowHost.post_event(host, kind.to_u64(), mods, (x * 16.0).to_i64(), (y * 16.0).to_i64())
+}
+
+priv fn num(words: Vec<str>, i: u64) -> f32 { if i < words.len() { (std.num.parse_f64(words[i]) ?? 0.0).to_f32() } else { 0.0 } }
+
+priv fn code(name: str) -> i64 {
+    match name {
+        "tab" => 9, "enter" => 13, "escape" => 27, "space" => 32, "backspace" => 127, "delete" => 63272
+        "left" => 63234, "right" => 63235, "up" => 63232, "down" => 63233, "pageup" => 63276, "pagedown" => 63277
+        "home" => 63273, "end" => 63275
+        _ => name.byte(0).to_i64()
+    }
+}
+
+pub fn run(host: u64, line: str) needs { ui.WindowHost, std.sys.Clock } {
+    let w: Vec<str> = []
+    for part in line.split(" ") { w.push(part.clone()) }
+    match w[0] {
+        "click" => {
+            let n = if w.len() > 3 { num(w, 3) } else { 1.0 }
+            while n > 0.0 {
+                post(host, ui.engine.EV_MOVE, 0, num(w, 1), num(w, 2))
+                post(host, ui.engine.EV_DOWN, 0, num(w, 1), num(w, 2))
+                post(host, ui.engine.EV_UP, 0, num(w, 1), num(w, 2))
+                n -= 1.0
+            }
+        }
+        "right" => {
+            post(host, ui.engine.EV_MOVE, 0, num(w, 1), num(w, 2))
+            post(host, ui.engine.EV_DOWN, RIGHT, num(w, 1), num(w, 2))
+            post(host, ui.engine.EV_UP, RIGHT, num(w, 1), num(w, 2))
+        }
+        "drag" => {
+            post(host, ui.engine.EV_MOVE, 0, num(w, 1), num(w, 2))
+            post(host, ui.engine.EV_DOWN, 0, num(w, 1), num(w, 2))
+            post(host, ui.engine.EV_MOVE, 0, num(w, 3), num(w, 4))
+            post(host, ui.engine.EV_UP, 0, num(w, 3), num(w, 4))
+        }
+        "move" => post(host, ui.engine.EV_MOVE, 0, num(w, 1), num(w, 2))
+        "wheel" => post(host, ui.engine.EV_SCROLL, 0, 0.0, 0.0 - num(w, 1))
+        "key" => {
+            let mods: u64 = 0
+            for m in w { if m == "cmd" { mods += 1 } else if m == "shift" { mods += 2 } else if m == "opt" { mods += 4 } else if m == "ctrl" { mods += 8 } }
+            let _ = ui.WindowHost.post_event(host, ui.engine.EV_KEY.to_u64(), mods, code(w[1]), 0)
+        }
+        "type" => {
+            let text = line[5..line.len()].clone()
+            let i: u64 = 0
+            while i < text.len() {
+                let c = std.text.decode_char(text, i)
+                if c.c.to_i64() == 32 { let _ = ui.WindowHost.post_event(host, ui.engine.EV_KEY.to_u64(), 0, 32, 0) }
+                else { let _ = ui.WindowHost.post_event(host, ui.engine.EV_TEXT.to_u64(), 0, 0, c.c.to_i64()) }
+                i += c.len
+            }
+        }
+        "sleep" => std.sys.Clock.sleep(std.time.millis(num(w, 1).to_i64()))
+        "shot" => { let _ = ui.WindowHost.screenshot(host, std.bytes.of_str(w[1]).view_of()) }
+        _ => {}
+    }
+}

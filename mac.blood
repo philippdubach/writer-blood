@@ -1,0 +1,26 @@
+/// The Mac's spell checker and dark mode, through mac/writer_mac.m.
+namespace writer.mac
+
+pub extern service Mac {
+    fn dark() -> u32 = "writer_mac_dark"
+    fn spell(text: [u8], mut out: [u64]) -> u64 = "writer_mac_spell"
+    fn guesses(word: [u8], mut out: [u8]) -> u64 = "writer_mac_guesses"
+    fn learn(word: [u8]) = "writer_mac_learn"
+}
+
+/// Byte ranges of the misspelled words in `text`.
+pub fn misspelled(text: str) -> Vec<(u64, u64)> needs { Mac } {
+    let room: [u64; 128] = [0; 128]
+    let n = Mac.spell(std.bytes.of_str(text).view_of(), mut room)
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i + 1 < n { out.push((room[i], room[i + 1])); i += 2 }
+    out
+}
+
+pub fn guesses(word: str) -> Vec<str> needs { Mac } {
+    let room: [u8; 1024] = [0; 1024]
+    let n = Mac.guesses(std.bytes.of_str(word).view_of(), mut room)
+    let all = std.text.from_utf8_slice(room[0..n]) ?? return []
+    [w.clone() for w in all.split("\n") if w != ""]
+}

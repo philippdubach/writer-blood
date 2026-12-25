@@ -1,0 +1,29 @@
+namespace writer.claude.tests
+
+test "a stream is read as it arrives" {
+    let raw = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1000}}}\n\nevent: x\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\\n\"}}\n"
+    let a = writer.claude.answer(raw)
+    assert a.text == "Hello\n"
+    assert !a.done
+    let b = writer.claude.answer("$raw\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":500}}\n\ndata: {\"type\":\"message_stop\"}\n")
+    assert b.done
+    assert b.dollars > 0.0139 && b.dollars < 0.0141
+    let c = writer.claude.answer("{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"no\"}}")
+    assert c.error.contains("API key")
+}
+
+test "a request is valid JSON" {
+    let t = writer.claude.body("m", "high", "be \"brief\"", [writer.claude.Turn { mine: true, parts: ["a\nb"] }])
+    let v = writer.claude.json(t)
+    assert writer.claude.text_of(v, "system") == "be \"brief\""
+    assert writer.claude.list_of(v, "messages").len() == 1
+}
+
+test "a check's lines become issues" {
+    let r = writer.claude.report("{\"unit\":\"u4\",\"category\":\"clarity\",\"type\":\"Wordy\",\"original\":\"in order to\",\"replacement\":\"to\",\"explanation\":\"Shorter.\"}\n{\"summary\":true,\"score\":86,\"tones\":[\"dry\"],\"note\":\"Fine.\"}\n{\"unit\":", false)
+    assert r.issues.len() == 1
+    assert r.issues[0].block == 4
+    assert r.score == .Some(86)
+    let at = writer.claude.locate("It’s fine", "It's")
+    assert at == .Some((0, 6))
+}
