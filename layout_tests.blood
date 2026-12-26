@@ -138,3 +138,101 @@ test "incremental relayout matches a fresh lay after typing and deleting" {
         }
     }
 }
+
+/// Asserts that a page updated step by step equals one laid out from nothing.
+priv fn same_as_fresh(p: writer.layout.Page, d: writer.doc.Doc) needs { writer.layout.Ruler } {
+    let fresh = writer.layout.Page {}
+    fresh.update(d, 93.0, 0) { _ => .None }
+    assert p.laid.len() == fresh.laid.len()
+    for i in 0..p.laid.len() {
+        assert p.laid[i].lines == fresh.laid[i].lines
+        // The sums start at another byte, so the last digits may differ.
+        assert p.laid[i].pos.len() == fresh.laid[i].pos.len()
+        for k in 0..p.laid[i].pos.len() { assert (p.laid[i].pos[k] - fresh.laid[i].pos[k]).abs() < 0.01 }
+        assert p.laid[i].segs == fresh.laid[i].segs
+        assert p.laid[i].h == fresh.laid[i].h
+    }
+}
+
+test "a word made shorter moves back to the line before" {
+    provide { writer.layout.Ruler.Fixed } {
+        let e = writer.edit.Ed.open(writer.doc.parse("+++\n+++\n\naa bbbbbbbbb cc dd ee ff gg hh\n"))
+        let p = writer.layout.Page {}
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        assert p.laid[0].lines[1].from == 3
+        e.select(writer.edit.Pos { block: 0, at: 12 }, false)
+        for _ in 0..8 {
+            e.backspace(false)
+            p.update(e.doc, 93.0, 0) { _ => .None }
+            same_as_fresh(p, e.doc)
+        }
+    }
+}
+
+test "a space typed in a long word moves its start back to the line before" {
+    provide { writer.layout.Ruler.Fixed } {
+        let e = writer.edit.Ed.open(writer.doc.parse("+++\n+++\n\naa bbbbbbbbb cc dd ee ff gg hh\n"))
+        let p = writer.layout.Page {}
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        e.select(writer.edit.Pos { block: 0, at: 4 }, false)
+        e.type_text(" ")
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        same_as_fresh(p, e.doc)
+    }
+}
+
+test "a style or an edit before the last edit is laid out again" {
+    provide { writer.layout.Ruler.Fixed } {
+        let e = writer.edit.Ed.open(writer.doc.parse("+++\n+++\n\nword word word word word word word word\n"))
+        let p = writer.layout.Page {}
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        e.select(writer.edit.Pos { block: 0, at: 39 }, false)
+        e.type_text(" tail")
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        // Code is set smaller, so the first line must be measured again.
+        e.select(writer.edit.Pos { block: 0, at: 0 }, false)
+        e.select(writer.edit.Pos { block: 0, at: 9 }, true)
+        e.toggle(.Code)
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        same_as_fresh(p, e.doc)
+        // Two edits between two updates, the later one further on.
+        e.select(writer.edit.Pos { block: 0, at: 0 }, false)
+        e.type_text("xx ")
+        e.select(writer.edit.Pos { block: 0, at: e.doc.blocks[0].text.len() }, false)
+        e.type_text("y")
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        same_as_fresh(p, e.doc)
+        for _ in 0..4 {
+            let _ = e.undo_step()
+            p.update(e.doc, 93.0, 0) { _ => .None }
+            same_as_fresh(p, e.doc)
+        }
+    }
+}
+
+test "many edits at any place give the same page as a fresh lay" {
+    provide { writer.layout.Ruler.Fixed } {
+        let e = writer.edit.Ed.open(writer.doc.parse("+++\n+++\n\naa bbbbbbbbbbbbbbbbbbbb cc-dd e/f **bold words here** and `code here` gg hh ii\n"))
+        let p = writer.layout.Page {}
+        p.update(e.doc, 93.0, 0) { _ => .None }
+        let seed: u64 = 7
+        for _ in 0..600 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let what = (seed / 65536) % 8
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let at = e.doc.blocks[0].text.floor_char_boundary((seed / 65536) % (e.doc.blocks[0].text.len() + 1))
+            e.select(writer.edit.Pos { block: 0, at }, false)
+            match what {
+                0 => e.type_text(" ")
+                1 => e.type_text("é")
+                2 => e.type_text("w-w ")
+                3 | 4 => { if at > 0 { e.backspace(false) } }
+                5 => { let _ = e.undo_step() }
+                6 => { e.select(writer.edit.Pos { block: 0, at: 0 }, true); e.toggle(.Code) }
+                _ => e.type_text("m")
+            }
+            p.update(e.doc, 93.0, 0) { _ => .None }
+            same_as_fresh(p, e.doc)
+        }
+    }
+}

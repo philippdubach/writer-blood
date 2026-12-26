@@ -204,7 +204,6 @@ fn has_kind(kinds: [writer.doc.MarkKind], k: writer.doc.MarkKind) -> bool {
 
 /// Removes `text[from..to]`.
 fn cut(mut b: writer.doc.Block, from: u64, to: u64) {
-    b.edit_at = from
     if to <= from { return }
     let n = to - from
     let text = b.text[0..from].clone()
@@ -224,7 +223,6 @@ fn cut(mut b: writer.doc.Block, from: u64, to: u64) {
 
 /// Inserts `s` at `p` with exactly the styles in `kinds`.
 fn put(mut b: writer.doc.Block, p: u64, s: str, kinds: [writer.doc.MarkKind]) {
-    b.edit_at = p
     let n = s.len()
     if n == 0 { return }
     let text = b.text[0..p].clone()

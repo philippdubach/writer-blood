@@ -33,6 +33,16 @@ measurement or a design decision first.
   hour ago, so a second running instance keeps its job files. Recent and
   unparsable names are left alone.
 
+## Found in review
+
+- `git()` trimmed the leading space of ` M path`, so `state()` lost the first changed
+  post and dropped it from the saved list. `tidy` now removes only the line break at
+  the end.
+- `relayout` kept old lines when a word became short enough for the line before, or when
+  a style changed before the last edit. It now compares the old and new text and styles,
+  and starts one line before the first difference. A test compares 600 edits with a
+  fresh `lay`.
+
 ## Deferred
 
 10. Temp-dir name uses wall-clock nanoseconds only. No pid or random API was found in

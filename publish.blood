@@ -30,6 +30,13 @@ pub struct Ran { ok: bool, out: str, err: str }
 
 pub const PATHS: str = "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+/// Drops the line break at the end but keeps the start: `git status --porcelain` may begin with a space.
+pub fn tidy(out: str) -> str {
+    let n = out.len()
+    while n > 0 && (out.byte(n - 1) == '\n' || out.byte(n - 1) == '\r') { n -= 1 }
+    out[0..n].clone()
+}
+
 /// Runs git in the blog's folder; it never asks for a password and answers in English.
 fn git(blog: str, args: [str]) -> Ran needs { std.sys.Process } {
     let c = std.sys.command("/usr/bin/env")
@@ -40,7 +47,7 @@ fn git(blog: str, args: [str]) -> Ran needs { std.sys.Process } {
     try {
         let o = std.sys.Process.run_status(c)?
         let ok = match o.status { .Code { code } => code == 0, _ => false }
-        Ran { ok, out: o.stdout.trim().clone(), err: o.stderr.trim().clone() }
+        Ran { ok, out: tidy(o.stdout), err: o.stderr.trim().clone() }
     } catch { _ => Ran { ok: false, out: "", err: "git did not answer in time" } }
 }
 
@@ -93,6 +100,13 @@ pub fn dest_path(field: str) -> str {
     f.clone()
 }
 
+/// The path and the two-letter status of each line of `git status --porcelain`.
+pub fn statuses(out: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    for line in out.lines() { if line.len() > 3 { all.push((dest_path(line[3..line.len()].clone()), line[0..2].clone())) } }
+    all
+}
+
 pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
     let s = State { branch: git(blog, ["rev-parse", "--abbrev-ref", "HEAD"]).out }
     let up = git(blog, ["rev-parse", "--abbrev-ref", "@{u}"])
@@ -103,10 +117,7 @@ pub fn state(blog: str) -> State needs { std.sys.Process, std.sys.Fs } {
     }
     let saved = writer.posts.saved_list(blog)
     // One status and one diff for all saved files, instead of two git calls per file.
-    let status_of: Vec<(str, str)> = []
-    for line in git(blog, ["status", "--porcelain", "--", "content/posts/"]).out.lines() {
-        if line.len() > 3 { status_of.push((dest_path(line[3..line.len()].clone()), line[0..2].clone())) }
-    }
+    let status_of = statuses(git(blog, ["status", "--porcelain", "--", "content/posts/"]).out)
     let diff_of: Vec<(str, i64, i64)> = []
     for line in git(blog, ["diff", "--numstat", "HEAD", "--", "content/posts/"]).out.lines() {
         let parts = line.split("\t")

@@ -29,3 +29,8 @@ test "dest_path takes the destination of a rename" {
     assert dest_path("content/posts/a.md => content/posts/b.md") == "content/posts/b.md"
     assert dest_path("\"content/posts/a b.md -> content/posts/c d.md\"") == "content/posts/c d.md"
 }
+
+test "a changed post keeps its path when it is the first line of git status" {
+    let got = statuses(tidy(" M content/posts/a.md\n?? content/posts/b.md\n"))
+    assert got == [("content/posts/a.md", " M"), ("content/posts/b.md", "??")]
+}

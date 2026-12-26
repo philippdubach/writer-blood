@@ -48,6 +48,8 @@ pub struct Laid {
     pub rev: u64 = 0
     pub width: f32 = 0.0
     pub kind: writer.doc.Kind = .Para
+    /// The text this layout shows; the next layout reuses what comes before the first difference.
+    pub text: str = ""
     pub x: f32 = 0.0
     pub top: f32 = 0.0
     pub h: f32 = 0.0
@@ -223,7 +225,7 @@ priv fn indent(b: writer.doc.Block) -> f32 {
 /// The header of a laid-out block: revision, width, kind, indent, spacing above and picture size.
 priv fn lay_header(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>) -> Laid {
     let (_, _, before) = measure_of(b.kind)
-    let l = Laid { rev: b.rev, width, kind: b.kind, x: indent(b), segs: segments(b) }
+    let l = Laid { rev: b.rev, width, kind: b.kind, text: b.text.clone(), x: indent(b), segs: segments(b) }
     l.before = match prev {
         .None => 0.0
         .Some(p) => {
@@ -326,20 +328,36 @@ pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: 
     l
 }
 
-/// Re-lays `b` after one edit, reusing the lines and positions before the line that holds `b.edit_at`.
+/// The first byte at which the text or the font of `b` differs from what `old` shows.
+priv fn first_change(old: Laid, b: writer.doc.Block, segs: Vec<Seg>) -> u64 {
+    let n = if old.text.len() < b.text.len() { old.text.len() } else { b.text.len() }
+    let at: u64 = 0
+    while at < n && old.text.byte(at) == b.text.byte(at) { at += 1 }
+    while !b.text.is_char_boundary(at) { at -= 1 }
+    for i in 0..segs.len() {
+        if segs[i].from >= at { break }
+        if i >= old.segs.len() || old.segs[i].from != segs[i].from || old.segs[i].face != segs[i].face || old.segs[i].size != segs[i].size { return segs[i].from }
+        // The stretch ends elsewhere: what follows the nearer end changed its font.
+        let end = if old.segs[i].to < segs[i].to { old.segs[i].to } else { segs[i].to }
+        if old.segs[i].to != segs[i].to { return if end < at { end } else { at } }
+    }
+    at
+}
+
+/// Re-lays `b`, reusing the lines and positions of `old` before the first change. The line before
+/// the change is broken again too: a word that became shorter may fit on it now.
 /// Falls back to a full `lay` when the previous layout cannot be reused.
 pub fn relayout(old: Laid, b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>, open: bool) -> Laid needs { Ruler } {
     let folded = art is .Some(_) && !open
     if old.width != width || old.kind != b.kind || old.lines.is_empty() || old.pos.is_empty() || old.folded != folded || old.art_h != 0.0 { return lay(b, prev, width, art, open) }
     let n = b.text.len()
-    if b.edit_at > n { return lay(b, prev, width, art, open) }
-    let at = if b.edit_at >= old.pos.len() { old.pos.len() - 1 } else { b.edit_at }
-    let li = old.line_of(at)
+    let l = lay_header(b, prev, width, art)
+    let li = old.line_of(first_change(old, b, l.segs))
+    if li > 0 { li -= 1 }
     let start_byte = old.lines[li].from
     if start_byte > n { return lay(b, prev, width, art, open) }
     let boxed = b.kind.is_source() && !(b.kind is .Rule)
     let pad: f32 = if boxed { 10.0 } else { 0.0 }
-    let l = lay_header(b, prev, width, art)
     let room = width - l.x - pad
     l.pos = Vec.filled<f32>(n + 1, 0.0)
     let k: u64 = 0
