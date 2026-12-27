@@ -2,7 +2,7 @@
 
 ## Posted on 2026-12-25
 
-- [anomalyco/blood#5910](https://github.com/anomalyco/blood/issues/5910), bug: a call to a function named `is` at the start of a line is read as the `is` operator. Until it is fixed, write `r#is(...)` or use another name.
+- [anomalyco/blood#5910](https://github.com/anomalyco/blood/issues/5910), bug: a call to a function named `is` at the start of a line is read as the `is` operator. Blood 0.0.24 corrects this bug. In Blood 0.0.23, write `r#is(...)` or use another name.
 - [anomalyco/blood#5911](https://github.com/anomalyco/blood/issues/5911), feature request: spell checking for text on macOS. The issue offers the code in `mac/writer_mac.m`.
 
 ## Draft, feature request, not posted
