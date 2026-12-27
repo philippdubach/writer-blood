@@ -10,9 +10,11 @@ pub enum Kind {
     Bullet
     Number
     Foot
-    /// Source shown as it is: code, tables, formulas, HTML, shortcodes, rules.
-    Code
+    /// Cells as text: a tab between two cells, a line end between two rows. `pre` has one letter a
+    /// column for its alignment. A table that is not well formed is `Html`, shown as its source.
     Table
+    /// Source shown as it is: code, formulas, HTML, shortcodes, rules.
+    Code
     Math
     Html
     Short
@@ -64,6 +66,10 @@ pub struct Block {
     pub dirty: bool = false
     /// Changes whenever the block's look may have changed; the layout cache compares it.
     pub rev: u64 = 0
+    /// Stays the same while the block is edited, moved or styled.
+    pub id: u64 = 0
+    /// Whether `$x$` in the text is a formula: only in a post with `math = true`.
+    pub math: bool = false
 }
 
 @derive(Eq, Show)
@@ -71,11 +77,43 @@ pub struct Doc {
     pub front: str = ""
     pub lead: str = ""
     pub blocks: Vec<Block> = []
+    pub math: bool = false
 }
 
 pub fn Kind.is_source(k: Kind) -> bool {
     match k {
-        .Code | .Table | .Math | .Html | .Short | .Rule | .Image => true
+        .Code | .Math | .Html | .Short | .Rule | .Image => true
+        _ => false
+    }
+}
+
+/// Blocks that never join with the text around them.
+pub fn Kind.is_solid(k: Kind) -> bool { k is .Table || k.is_source() }
+
+/// The value of `key="…"` in a shortcode.
+pub fn arg_of(source: str, key: str) -> str {
+    let what = " $key=\""
+    let i = source.find(what) ?? return ""
+    let from = i + what.len()
+    let to = source.find_from("\"", from) ?? return ""
+    source[from..to].clone()
+}
+
+/// The name of a shortcode that shows as a small card, or nothing.
+pub fn card_of(source: str) -> str {
+    if source.split("{{").len() != 2 { return "" }
+    let name = source.trim().replace("{{<", "").replace("{{%", "").trim()
+    for n in ["readnext", "disclaimer", "newsletter"] { if name == n || name.starts_with("$n ") || name.starts_with("$n>") || name.starts_with("$n%") { return n.clone() } }
+    ""
+}
+
+/// Whether the page shows a picture, a card or a line in place of the block's source. Such a block
+/// is selected as a whole.
+pub fn Block.folds(b: Block) -> bool {
+    match b.kind {
+        .Rule => true
+        .Image => arg_of(b.text, "src") != "" && b.text.split("{{").len() == 2
+        .Short => card_of(b.text) != ""
         _ => false
     }
 }
@@ -133,10 +171,10 @@ priv fn bracket_end(s: str, i: u64, hi: u64, open: u8, close: u8) -> Option<u64>
 }
 
 /// The end of a stretch at `i` that emphasis must not look into, or `i` when there is none.
-priv fn skip_atom(s: str, i: u64, hi: u64) -> u64 {
+priv fn skip_atom(s: str, i: u64, hi: u64, math: bool) -> u64 {
     let b = s.byte(i)
     if b == '\\' && i + 1 < hi {
-        if s.byte(i + 1) == '(' {
+        if math && s.byte(i + 1) == '(' {
             if seek(s, i + 2, hi, "\\)") is .Some(e) { return e + 2 }
         }
         return i + 2
@@ -167,7 +205,7 @@ priv fn skip_atom(s: str, i: u64, hi: u64) -> u64 {
     if b == '[' && at(s, i + 1) == '^' {
         if seek(s, i + 2, hi, "]") is .Some(e) { return e + 1 }
     }
-    if b == '$' && i + 1 < hi && !is_ws(s.byte(i + 1)) && s.byte(i + 1) != '$' {
+    if math && b == '$' && i + 1 < hi && !is_ws(s.byte(i + 1)) && s.byte(i + 1) != '$' {
         let k = i + 1
         while k < hi {
             let c = s.byte(k)
@@ -194,12 +232,12 @@ priv fn link_at(s: str, i: u64, hi: u64) -> Option<(u64, u64)> {
 priv struct Inline { text: str, marks: Vec<Mark> }
 
 /// Reads `s[lo..hi]` as inline markdown, appending to `out`.
-priv fn inline_into(s: str, lo: u64, hi: u64, mut out: Inline) {
+priv fn inline_into(s: str, lo: u64, hi: u64, math: bool, mut out: Inline) {
     let i = lo
     let plain = lo
     while i < hi {
         let b = s.byte(i)
-        if b == '\\' && i + 1 < hi && s.byte(i + 1) != '(' && !is_word(s.byte(i + 1)) && s.byte(i + 1) != ' ' {
+        if b == '\\' && i + 1 < hi && !(math && s.byte(i + 1) == '(') && !is_word(s.byte(i + 1)) && s.byte(i + 1) != ' ' {
             out.text.push(s[plain..i])
             let at = out.text.len()
             out.text.push(s[i + 1..i + 2])
@@ -208,7 +246,7 @@ priv fn inline_into(s: str, lo: u64, hi: u64, mut out: Inline) {
             plain = i
             continue
         }
-        let atom = skip_atom(s, i, hi)
+        let atom = skip_atom(s, i, hi, math)
         if atom > i && b != '\\' || (b == '\\' && atom > i + 2) {
             out.text.push(s[plain..i])
             let from = out.text.len()
@@ -230,7 +268,7 @@ priv fn inline_into(s: str, lo: u64, hi: u64, mut out: Inline) {
                 let from = out.text.len()
                 let slot = out.marks.len()
                 out.marks.push(Mark { from, to: from, kind: .Link, href: s[close + 2..end].clone() })
-                inline_into(s, i + 1, close, mut out)
+                inline_into(s, i + 1, close, math, mut out)
                 out.marks[slot].to = out.text.len()
                 i = end + 1
                 plain = i
@@ -244,13 +282,13 @@ priv fn inline_into(s: str, lo: u64, hi: u64, mut out: Inline) {
             let before: u8 = if i > 0 { s.byte(i - 1) } else { ' ' }
             let opens = i + n < hi && !is_ws(after) && after != b && !(b == '_' && is_word(before)) && (b != '~' || double)
             if opens {
-                if closer(s, i + n, hi, b, n) is .Some(end) {
+                if closer(s, i + n, hi, b, n, math) is .Some(end) {
                     out.text.push(s[plain..i])
                     let from = out.text.len()
                     let slot = out.marks.len()
                     let kind: MarkKind = if b == '~' { .Strike } else if double { .Bold } else { .Italic }
                     out.marks.push(Mark { from, to: from, kind, alt: b == '_' })
-                    inline_into(s, i + n, end, mut out)
+                    inline_into(s, i + n, end, math, mut out)
                     out.marks[slot].to = out.text.len()
                     i = end + n
                     plain = i
@@ -267,11 +305,11 @@ priv fn inline_into(s: str, lo: u64, hi: u64, mut out: Inline) {
 }
 
 /// Where the run of `n` markers `b` closes, looking from `from`.
-priv fn closer(s: str, from: u64, hi: u64, b: u8, n: u64) -> Option<u64> {
+priv fn closer(s: str, from: u64, hi: u64, b: u8, n: u64, math: bool) -> Option<u64> {
     let k = from
     while k < hi {
         let c = s.byte(k)
-        let atom = skip_atom(s, k, hi)
+        let atom = skip_atom(s, k, hi, math)
         if atom > k { k = atom; continue }
         if c == '[' {
             if link_at(s, k, hi) is .Some((_, end)) { k = end + 1; continue }
@@ -290,9 +328,9 @@ priv fn closer(s: str, from: u64, hi: u64, b: u8, n: u64) -> Option<u64> {
     .None
 }
 
-pub fn parse_inline(s: str) -> (str, Vec<Mark>) {
+pub fn parse_inline(s: str, math: bool) -> (str, Vec<Mark>) {
     let out = Inline { text: "", marks: [] }
-    inline_into(s, 0, s.len(), mut out)
+    inline_into(s, 0, s.len(), math, mut out)
     (move out.text, move out.marks)
 }
 
@@ -315,7 +353,7 @@ priv fn close_mark(m: Mark, mut out: str) {
 }
 
 /// Characters that start markup when typed as plain text.
-priv fn special(b: u8) -> bool { b == '*' || b == '_' || b == '`' || b == '[' || b == ']' || b == '<' || b == '\\' || b == '~' || b == '$' }
+priv fn special(b: u8, math: bool) -> bool { b == '*' || b == '_' || b == '`' || b == '[' || b == ']' || b == '<' || b == '\\' || b == '~' || (math && b == '$') }
 
 /// Drops empty marks, moves bold and italic edges off spaces, and joins equal neighbours.
 pub fn tidy(text: str, marks: [Mark]) -> Vec<Mark> {
@@ -347,7 +385,7 @@ pub fn tidy(text: str, marks: [Mark]) -> Vec<Mark> {
     out
 }
 
-priv fn emit(text: str, marks: [Mark], escape: bool) -> str {
+priv fn emit(text: str, marks: [Mark], escape: bool, math: bool) -> str {
     let out = ""
     let open: Vec<u64> = []
     let i: u64 = 0
@@ -378,7 +416,7 @@ priv fn emit(text: str, marks: [Mark], escape: bool) -> str {
         }
         let literal = false
         for o in open { if marks[o].kind is .Code | .Lit { literal = true } }
-        if esc || (escape && !literal && special(text.byte(i))) { out.push("\\") }
+        if esc || (escape && !literal && special(text.byte(i), math)) { out.push("\\") }
         let end = i + 1
         while end < text.len() && !text.is_char_boundary(end) { end += 1 }
         out.push(text[i..end])
@@ -389,11 +427,111 @@ priv fn emit(text: str, marks: [Mark], escape: bool) -> str {
 
 /// The inline source of `text`. Typed `*` and `_` get a backslash only when they would be read
 /// as markup.
-pub fn inline_md(text: str, marks: [Mark]) -> str {
-    let clean = tidy(text, marks)
-    let plain = emit(text, clean, false)
-    let (back, got) = parse_inline(plain)
-    if back == text && tidy(back, got) == clean { plain } else { emit(text, clean, true) }
+pub fn inline_md(text: str, marks: [Mark], math: bool) -> str {
+    let all: Vec<Mark> = [m.clone() for m in marks]
+    // Footnote marks, shortcodes, formulas and HTML that the user typed are live, as if they had been in the file.
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let end = if (b == '[' && at(text, i + 1) == '^') || (b == '{' && at(text, i + 1) == '{') || b == '<' || b == '$' { skip_atom(text, i, text.len(), math) } else { i }
+        let free = end > i
+        for m in marks { if m.kind is .Code | .Lit | .Esc && m.from < end && m.to > i { free = false } }
+        if free { all.push(Mark { from: i, to: end, kind: .Lit }); i = end } else { i += 1 }
+    }
+    let clean = tidy(text, all)
+    let plain = emit(text, clean, false, math)
+    let (back, got) = parse_inline(plain, math)
+    if back == text && tidy(back, got) == clean { plain } else { emit(text, clean, true, math) }
+}
+
+// --- Tables ---
+
+/// The cells of a table's line, without the space around them.
+priv fn row_of(line: str) -> Vec<str> {
+    let t = line.trim()
+    let out: Vec<str> = []
+    let from: u64 = if t.starts_with("|") { 1 } else { 0 }
+    let i = from
+    while i < t.len() {
+        if t.byte(i) == '\\' { i += 2; continue }
+        if t.byte(i) == '|' { out.push(t[from..i].trim().clone()); from = i + 1 }
+        i += 1
+    }
+    if from < t.len() { out.push(t[from..t.len()].trim().clone()) }
+    out
+}
+
+/// The alignments in a line such as `|:---|---:|`: l, r, c, or - where nothing is said.
+priv fn aligns(line: str) -> Option<str> {
+    if !line.contains("|") || !line.contains("-") { return .None }
+    let out = ""
+    for c in row_of(line) {
+        let left = c.starts_with(":")
+        let right = c.len() > 1 && c.ends_with(":")
+        let dashes = c.replace(":", "")
+        if dashes == "" || dashes.replace("-", "") != "" || c.len() > dashes.len() + 2 { return .None }
+        out.push(if left && right { "c" } else if left { "l" } else if right { "r" } else { "-" })
+    }
+    if out == "" { .None } else { .Some(out) }
+}
+
+/// Alignments, text and styles of a table, or none when its lines do not have the same cells.
+priv fn read_table(s: str, math: bool) -> Option<(str, str, Vec<Mark>)> {
+    let lines = s.split("\n")
+    if lines.len() < 2 || s.contains("\t") { return .None }
+    let pre = aligns(lines[1]) ?? return .None
+    let text = ""
+    let marks: Vec<Mark> = []
+    for i in 0..lines.len() {
+        if i == 1 { continue }
+        let cells = row_of(lines[i])
+        if cells.len() != pre.len() { return .None }
+        if i > 0 { text.push("\n") }
+        for k in 0..cells.len() {
+            if k > 0 { text.push("\t") }
+            let (t, m) = parse_inline(cells[k], math)
+            let from = text.len()
+            text.push(t)
+            for x in m { marks.push(Mark { from: x.from + from, to: x.to + from, kind: x.kind, href: x.href.clone(), alt: x.alt }) }
+        }
+    }
+    .Some((pre, text, marks))
+}
+
+/// Where each cell of a table starts and ends, row by row.
+pub fn Block.cells(b: Block) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..b.text.len() { if b.text.byte(i) == '\t' || b.text.byte(i) == '\n' { out.push((from, i)); from = i + 1 } }
+    out.push((from, b.text.len()))
+    out
+}
+
+priv fn Block.table_md(b: Block) -> str {
+    let n = b.pre.len()
+    let out = ""
+    let cells = b.cells()
+    for i in 0..cells.len() {
+        let (from, to) = cells[i]
+        let marks: Vec<Mark> = []
+        for m in b.marks { if m.from >= from && m.to <= to { marks.push(Mark { from: m.from - from, to: m.to - from, kind: m.kind, href: m.href.clone(), alt: m.alt }) } }
+        let md = inline_md(b.text[from..to], marks, b.math).trim().clone()
+        out.push("| ")
+        // A bar inside a cell needs a backslash, or it would end the cell.
+        for k in 0..md.len() { if !md.is_char_boundary(k) { continue }; if md.byte(k) == '|' && (k == 0 || md.byte(k - 1) != '\\') { out.push("\\") }; let z = k + 1; while !md.is_char_boundary(z) { z += 1 }; out.push(md[k..z]) }
+        if md != "" { out.push(" ") }
+        if i % n == n - 1 {
+            out.push("|")
+            if i == n - 1 {
+                // The line of dashes keeps the form it had in the file.
+                let had = b.raw.split("\n")
+                if had.len() > 1 && aligns(had[1]) is .Some(p) && p == b.pre { out.push("\n${had[1]}") }
+                else { out.push("\n|"); for k in 0..n { out.push(match b.pre[k..k + 1] { "l" => ":---|", "r" => "---:|", "c" => ":---:|", _ => "---|" }) } }
+            }
+            if i + 1 < cells.len() { out.push("\n") }
+        }
+    }
+    out
 }
 
 // --- Blocks ---
@@ -474,7 +612,9 @@ priv fn block_end(s: str, kind: Kind, i: u64, first: u64) -> u64 {
         .Head(_) | .Rule | .Foot => first
         .Code => {
             let k = first_ink(s, i, first)
-            let fence = s[k..k + 3]
+            let run: u64 = 3
+            while at(s, k + run) == s.byte(k) { run += 1 }
+            let fence = s[k..k + run]
             while end < s.len() {
                 let next = line_end(s, end + 1)
                 let ink = first_ink(s, end + 1, next)
@@ -493,13 +633,17 @@ priv fn block_end(s: str, kind: Kind, i: u64, first: u64) -> u64 {
             let found = s.find_from("}}", i) ?? return first
             line_end(s, found)
         }
+        .Html if has(s, i, "<!--") => {
+            let found = s.find_from("-->", i) ?? return first
+            line_end(s, found)
+        }
         _ => {
             while end < s.len() {
                 let a = end + 1
                 let next = line_end(s, a)
                 if s[a..next].trim().is_empty() { break }
                 let go = match kind {
-                    .Table => at(s, a) == '|'
+                    .Table => s[a..next].contains("|")
                     .Quote => at(s, a) == '>' && !s[a + 1..next].trim().is_empty()
                     .Html => true
                     .Bullet | .Number => at(s, a) == ' ' && list_marker(s, a, next) is .None
@@ -519,6 +663,10 @@ priv fn block_end(s: str, kind: Kind, i: u64, first: u64) -> u64 {
 /// Fills `pre`, `text` and `marks` from `raw`.
 pub fn Block.read(mut b: Block) {
     let s = b.raw.clone()
+    if b.kind is .Table {
+        if read_table(s, b.math) is .Some((pre, text, marks)) { b.pre = pre.clone(); b.text = text.clone(); b.marks = [m.clone() for m in marks]; return }
+        b.kind = .Html
+    }
     if b.kind.is_source() { b.text = move s; b.pre = ""; b.marks = []; return }
     let cut: u64 = 0
     match b.kind {
@@ -543,7 +691,7 @@ pub fn Block.read(mut b: Block) {
         }
         inner = move joined
     }
-    let (text, marks) = parse_inline(inner)
+    let (text, marks) = parse_inline(inner, b.math)
     b.text = move text
     b.marks = move marks
 }
@@ -555,15 +703,16 @@ pub fn Block.source(b: Block) -> str {
     if b.kind is .Line { return b.text.clone() }
     if !b.dirty { return b.raw.clone() }
     if b.kind.is_source() { return b.text.clone() }
+    if b.kind is .Table { return b.table_md() }
     let out = b.pre.clone()
-    let inner = inline_md(b.text, b.marks)
+    let inner = inline_md(b.text, b.marks, b.math)
     if b.kind is .Quote { inner = inner.replace("\n", "\n${b.pre}") }
     out.push(inner)
     out
 }
 
 /// Splits markdown without front matter into its leading space and blocks.
-pub fn parse_blocks(s: str) -> (str, Vec<Block>) {
+pub fn parse_blocks(s: str, math: bool) -> (str, Vec<Block>) {
     let lead = ""
     let blocks: Vec<Block> = []
     let i: u64 = 0
@@ -577,13 +726,17 @@ pub fn parse_blocks(s: str) -> (str, Vec<Block>) {
         let space = s[gap..i].clone()
         if blocks.len() == 0 { lead = move space } else { blocks[blocks.len() - 1].gap = move space }
         let kind = starts(s, i, end) ?? .Para
+        // A table needs no bar at the start of its lines, only the line of dashes under the first one.
+        if kind is .Para && s[i..end].contains("|") && end < s.len() && !(aligns(s[end + 1..line_end(s, end + 1)]) is .None) { kind = .Table }
+        // Four spaces make a block of code, but not below a list.
+        if kind is .Para && has(s, i, "    ") && (blocks.len() == 0 || !blocks[blocks.len() - 1].kind.is_list()) { kind = .Html }
         let stop = block_end(s, kind, i, end)
         // Text after a closing `}}` on the same line makes the line a paragraph.
         if kind is .Image | .Short {
             let shut = s[i..stop].trim()
             if !shut.ends_with("}}") { kind = .Para; stop = block_end(s, .Para, i, end) }
         }
-        let b = Block { kind, raw: s[i..stop].clone(), gap: "" }
+        let b = Block { kind, raw: s[i..stop].clone(), gap: "", math }
         b.read()
         blocks.push(move b)
         gap = stop
@@ -594,14 +747,21 @@ pub fn parse_blocks(s: str) -> (str, Vec<Block>) {
     (move lead, move blocks)
 }
 
+/// Whether the front matter says `math = true`.
+pub fn has_math(front: str) -> bool {
+    for line in front.split("\n") { if line.starts_with("math") && line.replace(" ", "").starts_with("math=true") { return true } }
+    false
+}
+
 pub fn parse(file: str) -> Doc {
     let cut: u64 = 0
     if file.starts_with("+++") {
         let e = file.find_from("\n+++", 3) ?? file.len()
         if e < file.len() { cut = line_end(file, e + 1) }
     }
-    let (lead, blocks) = parse_blocks(file[cut..file.len()])
-    Doc { front: file[0..cut].clone(), lead, blocks }
+    let math = has_math(file[0..cut])
+    let (lead, blocks) = parse_blocks(file[cut..file.len()], math)
+    Doc { front: file[0..cut].clone(), lead, blocks, math }
 }
 
 pub fn Doc.write(d: Doc) -> str {

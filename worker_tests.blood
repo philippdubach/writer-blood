@@ -38,3 +38,16 @@ test "a remote's host is all the window shows" {
     assert writer.publish.host_of("https://me@code.example.com/a/b.git") == "code.example.com"
     assert writer.publish.host_of("git@host.example:a/b.git") == "host.example"
 }
+
+test "paragraphs are found again in the text that Pangram returns" {
+    let parts: Vec<(u64, str)> = [(1, "Zürich is."), (2, "Changed here."), (3, "Last.")]
+    assert writer.worker.place(parts, "Zürich is.\n\nChanged here.\n\nLast.") == [(1, 0, 10), (2, 12, 25), (3, 27, 32)]
+    assert writer.worker.place(parts, "  Zürich is.\n\nWas changed.\n\nLast.") == [(1, 2, 12), (2, 14, 27), (3, 28, 33)]
+}
+
+test "Pangram's refusals say what to do" {
+    assert writer.worker.refusal(200, std.json.Value.Null) == ""
+    assert writer.worker.refusal(401, std.json.Value.Null).contains("Settings")
+    assert writer.worker.refusal(429, std.json.Value.Null).contains("no credits left")
+    assert writer.worker.refusal(500, writer.claude.json("{\"error\":\"down\"}")) == "Pangram answered 500: down"
+}

@@ -12,5 +12,15 @@ test "local rules" {
     assert kinds("In order to win, we we use the the tool.") == "Repeated word:we we|Repeated word:the the|Wordy phrase:In order to|"
     assert kinds("A crucial point , and  more.") == "Overused word:crucial|Space before punctuation: |Extra space:  |"
     assert kinds("From 10–15% — or so") == "Range dash:–|Dash: — |"
+    assert kinds("From 10 – 15 people") == "Range dash: – |"
+    assert kinds("A deep dive into a crucial-ish game-changer") == "Overused word:crucial|Overused word:deep dive|Overused word:game-changer|"
+    assert kinds("In 2020 , all") == ""
     assert kinds("Nothing to see here.") == ""
+}
+
+test "a long sentence counts words between spaces and may end with a quote" {
+    let t = ""
+    for _ in 0..34 { t.push("don't ") }
+    assert kinds("${t}stop.") == ""
+    assert kinds("“${t}stop now.” Short.") == "Long sentence:“${t}stop now.”|"
 }

@@ -15,7 +15,9 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.St
             let order = std.json.decode<writer.publish.Order>(text) ?? return 1
             say(std.json.encode(writer.publish.publish(nth(args, 1), order)))
         }
-        "keys" => say("${if key("anthropic", "ANTHROPIC_API_KEY") != "" { "1" } else { "0" }}${if key("pangram", "PANGRAM_API_KEY") != "" { "1" } else { "0" }}")
+        "keys" => say("${key_kind("anthropic", "ANTHROPIC_API_KEY")}${key_kind("pangram", "PANGRAM_API_KEY")}")
+        "setkey" => say(set_key(nth(args, 1), nth(args, 2)))
+        "dropkey" => say(drop_key(nth(args, 1)))
         "claude" => return claude(nth(args, 1), nth(args, 2))
         "detect" => say(detect(nth(args, 1), nth(args, 2)))
         "picture" => return picture(nth(args, 1), nth(args, 2), nth(args, 3), std.num.parse_u64(nth(args, 4)) ?? 1200)
@@ -26,17 +28,81 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.St
 
 // --- Keys and curl ---
 
-/// A key from the environment, or from the Keychain, where writer-app keeps it. `security` reads it,
-/// so macOS asks nothing: that program stored it.
+/// 0 for no key, 1 for one in the Keychain, 2 for one from the environment.
+fn key_kind(name: str, variable: str) -> str needs { std.sys.Process, std.sys.Env } {
+    if stored(name) != "" { "1" } else if (std.sys.Env.var(variable) ?? "") != "" { "2" } else { "0" }
+}
+
+/// The key that Settings stored, or else the one from the environment.
 fn key(name: str, variable: str) -> str needs { std.sys.Process, std.sys.Env } {
-    let set = std.sys.Env.var(variable) ?? ""
-    if set != "" { return set }
+    let k = stored(name)
+    if k != "" { k } else { std.sys.Env.var(variable) ?? "" }
+}
+
+/// The key in the Keychain, where writer-app keeps it too. `security` reads it, so macOS asks
+/// nothing: that program stored it.
+fn stored(name: str) -> str needs { std.sys.Process, std.sys.Env } {
     let c = std.sys.command("/usr/bin/security")
-    for a in ["find-generic-password", "-a", std.sys.Env.var("USER") ?? "", "-s", "post-editor-$name-api-key", "-w"] { std.sys.arg(mut c, a) }
+    for a in ["find-generic-password", "-a", std.sys.Env.var("USER") ?? "", "-s", place_of(name), "-w"] { std.sys.arg(mut c, a) }
     try {
         let o = std.sys.Process.run_status(c)?
         match o.status { .Code { code } => if code == 0 { o.stdout.trim().clone() } else { "" }, _ => "" }
     } catch { _ => "" }
+}
+
+/// The Keychain entry of a key. Tests name another start, so they never touch the real entries.
+fn place_of(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("WRITER_KEYCHAIN") ?? "post-editor"}-$name-api-key" }
+
+priv fn plain_key(s: str, more: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || (b < 128 && more.contains(s[i..i + 1]))) { return false }
+    }
+    true
+}
+
+/// Whether `text` can be a key of `name`: only letters, digits and a few signs, so it is safe in a
+/// command to `security` and in a header.
+pub fn good_key(name: str, text: str) -> bool {
+    if name == "anthropic" { text.starts_with("sk-ant-") && text.len() >= 27 && text.len() <= 400 && plain_key(text, "_-") }
+    else { name == "pangram" && text.len() >= 16 && text.len() <= 200 && plain_key(text, "._~+/=-") }
+}
+
+/// Reads a key from standard input and stores it. Answers "ok" or what went wrong, never the key.
+fn set_key(name: str, model: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.with_capacity(1024)
+    loop {
+        let n = std.sys.Stdio.read_in(mut bytes) ?? return "The key could not be read."
+        if n == 0 || bytes.len() > 4096 { break }
+    }
+    let k = (bytes.to_str() ?? return "The key could not be read.").trim().clone()
+    if !good_key(name, k) { return "This does not look like a key." }
+    if name == "anthropic" {
+        // A free request shows whether Anthropic knows the key.
+        let url = (std.sys.Env.var("WRITER_CLAUDE_URL") ?? "https://api.anthropic.com/v1/messages").replace("/messages", "/models/$model")
+        let (ok, text) = curl(["-m", "30", url], ["x-api-key: $k", "anthropic-version: 2023-06-01"])
+        if !ok { return "Anthropic cannot be reached, so the key was not stored: $text" }
+        let v = writer.claude.json(text)
+        if writer.claude.text_of(v, "id") == "" { let why = writer.claude.text_of(v, "error.message"); return "Anthropic did not accept the key${if why == "" { "." } else { ": $why" }}" }
+    }
+    let c = std.sys.command("/usr/bin/security")
+    std.sys.arg(mut c, "-i")
+    try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+        let fed = try { child.write_all("add-generic-password -U -a \"${std.sys.Env.var("USER") ?? ""}\" -s ${place_of(name)} -w \"$k\"\n")?; true } catch { _ => false }
+        child.close_stdin()
+        let o = child.close()?
+        match o.status { .Code { code } => if fed && code == 0 { "ok" } else { "The Keychain did not accept the key." }, _ => "The Keychain did not accept the key." }
+    } catch { _ => "The Keychain cannot be reached." }
+}
+
+fn drop_key(name: str) -> str needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command("/usr/bin/security")
+    for a in ["delete-generic-password", "-a", std.sys.Env.var("USER") ?? "", "-s", place_of(name)] { std.sys.arg(mut c, a) }
+    try {
+        let o = std.sys.Process.run_status(c)?
+        match o.status { .Code { code } => if code == 0 { "ok" } else { "The Keychain holds no such key." }, _ => "The Keychain did not remove the key." }
+    } catch { _ => "The Keychain cannot be reached." }
 }
 
 /// Runs curl. The headers go in through its standard input, so no key shows in a list of processes.
@@ -88,6 +154,8 @@ pub struct Verdict {
     assisted: f64 = 0.0
     human: f64 = 0.0
     version: str = ""
+    paragraphs: u64 = 0
+    words: u64 = 0
     flagged: Vec<Flag> = []
 }
 
@@ -116,52 +184,96 @@ fn label_kind(label: str) -> str {
     if l.contains("human") { "human" } else if l.contains("assist") { "assisted" } else { "ai" }
 }
 
+/// One request to Pangram: the JSON it answered, or what went wrong.
+fn ask(url: str, k: str, body: str) -> (std.json.Value, str) needs { std.sys.Process } {
+    let args: Vec<str> = ["-m", "30", "-w", "\n%{http_code}"]
+    if body != "" { args.push("--data-binary"); args.push("@$body") }
+    args.push(url.clone())
+    let (ok, text) = curl(args.view_of(), ["x-api-key: $k", "content-type: application/json"])
+    if !ok { return (std.json.Value.Null, "Pangram cannot be reached: $text") }
+    // curl writes the status on a line of its own behind the answer.
+    let cut = text.len()
+    while cut > 0 && text.byte(cut - 1) != '\n' { cut -= 1 }
+    let status = std.num.parse_u64(text[cut..text.len()].trim()) ?? 0
+    let v = writer.claude.json(text[0..cut])
+    (v.clone(), refusal(status, v))
+}
+
+/// What an HTTP status means for the user, "" when all is well.
+pub fn refusal(status: u64, v: std.json.Value) -> str {
+    if status >= 200 && status < 300 { return "" }
+    if status == 401 || status == 403 { return "Pangram did not accept the API key. Check it in Settings." }
+    let why = ""
+    for k in ["detail", "message", "error"] { let t = writer.claude.text_of(v, k); if t != "" { why = move t } }
+    if why.len() > 200 { why = why[0..why.floor_char_boundary(200)].clone() }
+    if status == 402 || status == 429 { return "Pangram refused the request ($status): ${if why == "" { "no credits left or too many requests" } else { why }}" }
+    "Pangram answered $status${if why == "" { "" } else { ": $why" }}"
+}
+
+/// How long the window waits for Pangram's answer.
+const PATIENCE: i64 = 180_000_000_000
+
 /// `file` holds the paragraphs as JSON. `mode` "models" only asks for the list of models, which is free.
 fn detect(file: str, mode: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let k = key("pangram", "PANGRAM_API_KEY")
     if k == "" { return wrong("Add a Pangram API key in Settings first.") }
     let api = std.sys.Env.var("PANGRAM_API_URL") ?? "https://text.external-api.pangram.com"
-    let head = ["x-api-key: $k", "content-type: application/json"]
-    let (_, list) = curl(["-m", "30", "$api/models"], head)
+    let (list, _) = ask("$api/models", k, "")
     let names: Vec<str> = []
-    for m in writer.claude.list_of(writer.claude.json(list), "models") { if m is .Str { value } { names.push(value.clone()) } }
+    for m in writer.claude.list_of(list, "models") { if m is .Str { value } { names.push(value.clone()) } }
     let model = newest(names)
     if mode == "models" { return std.json.encode(Verdict { version: model }) }
     let units = std.json.decode<Vec<Unit>>(std.sys.Fs.read_text(file) ?? "[]") ?? return wrong("The post has no text to check.")
     let text = ""
-    let spans: Vec<(u64, u64, u64)> = []
-    let at: u64 = 0
+    let parts: Vec<(u64, str)> = []
     for u in units {
-        let t = squeeze(u.text)
+        let t = writer.posts.one_space(u.text)
         if t == "" { continue }
-        if text != "" { text.push("\n\n"); at += 2 }
-        let n = chars(t)
-        spans.push((u.id, at, at + n))
+        if text != "" { text.push("\n\n") }
         text.push(t)
-        at += n
+        parts.push((u.id, move t))
     }
     if text == "" { return wrong("The post has no text to check.") }
     std.sys.Fs.write("$file.send", std.bytes.of_str("{\"text\":${std.json.encode(text)},\"model\":${std.json.encode(model)},\"public_dashboard_link\":false}")) ?? return wrong("The text could not be written")
-    let (ok, started) = curl(["-m", "30", "--data-binary", "@$file.send", "$api/task"], head)
-    let task = writer.claude.text_of(writer.claude.json(started), "task_id")
-    if !ok || !safe_task(task) { return wrong(if ok { complaint(started) } else { "Pangram cannot be reached: $started" }) }
-    let last = ""
-    for i in 0..120 {
-        std.sys.Clock.sleep(std.time.millis(if i < 20 { 1500 } else if i < 60 { 3000 } else { 6000 }))
-        let (_, raw) = curl(["-m", "30", "$api/task/$task"], head)
-        last = raw.clone()
-        let v = writer.claude.json(raw)
+    let (started, bad) = ask("$api/task", k, "$file.send")
+    if bad != "" { return wrong(bad) }
+    let task = writer.claude.text_of(started, "task_id")
+    if !safe_task(task) { return wrong("Pangram did not start the check.") }
+    let until = std.sys.Clock.wall().ns + PATIENCE
+    while std.sys.Clock.wall().ns < until {
+        std.sys.Clock.sleep(std.time.millis(1500))
+        let (v, bad) = ask("$api/task/$task", k, "")
+        if bad != "" { return wrong(bad) }
         let stage = writer.claude.text_of(v, "stage")
-        if stage == "STAGE_FAILED" { return wrong("Pangram could not check the text: ${writer.claude.text_of(v, "headline")}") }
-        if stage == "STAGE_SUCCESS" { return std.json.encode(verdict(v, spans)) }
+        if stage == "STAGE_FAILED" { let why = writer.claude.text_of(v, "headline"); return wrong("Pangram could not check the text: ${if why == "" { "no reason given" } else { why }}") }
+        if stage == "STAGE_SUCCESS" {
+            let back = writer.claude.text_of(v, "text")
+            let r = verdict(v, place(parts, if back == "" { text } else { back }))
+            r.paragraphs = parts.len()
+            for w in text.replace("\n", " ").split(" ") { if w != "" { r.words += 1 } }
+            return std.json.encode(r)
+        }
     }
-    wrong(if last == "" { "Pangram did not answer in time. Try again." } else { complaint(last) })
+    wrong("Pangram did not answer in time. Try again.")
 }
 
-fn complaint(raw: str) -> str {
-    let v = writer.claude.json(raw)
-    for k in ["error", "message", "detail"] { let t = writer.claude.text_of(v, k); if t != "" { return "Pangram refused the request: $t" } }
-    "Pangram did not start the check."
+/// Where each paragraph stands in the text that Pangram returned, in characters. Pangram may tidy
+/// the text; a paragraph that it changed keeps its distance from the one before.
+pub fn place(parts: Vec<(u64, str)>, text: str) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    for (id, part) in parts {
+        let n = chars(part)
+        let k = text.find_from(part, from) ?? text.len()
+        if k < text.len() {
+            at += chars(text[from..k])
+            from = k + part.len()
+            out.push((id, at, at + n))
+            at += n
+        } else { out.push((id, at + 2, at + 2 + n)) }
+    }
+    out
 }
 
 /// A Pangram task id from an API answer, used in a curl URL: letters, digits,
@@ -176,17 +288,13 @@ pub fn safe_task(id: str) -> bool {
     true
 }
 
-fn squeeze(s: str) -> str {
-    let out = ""
-    for w in s.replace("\n", " ").split(" ") { if w != "" { if out != "" { out.push(" ") }; out.push(w) } }
-    out
-}
+fn share(v: std.json.Value, name: str) -> f64 { std.f64.max(0.0, std.f64.min(1.0, writer.claude.number_of(v, name))) }
 
 /// Pangram's windows are character ranges; a paragraph takes the window that covers most of it.
 pub fn verdict(v: std.json.Value, spans: Vec<(u64, u64, u64)>) -> Verdict {
     let r = Verdict {
         headline: writer.claude.text_of(v, "headline"), prediction: writer.claude.text_of(v, "prediction")
-        ai: writer.claude.number_of(v, "fraction_ai"), assisted: writer.claude.number_of(v, "fraction_ai_assisted"), human: writer.claude.number_of(v, "fraction_human")
+        ai: share(v, "fraction_ai"), assisted: share(v, "fraction_ai_assisted"), human: share(v, "fraction_human")
         version: writer.claude.text_of(v, "version")
     }
     let windows = writer.claude.list_of(v, "windows")
@@ -223,7 +331,11 @@ pub fn safe_picture(name: str) -> bool {
     true
 }
 
+const CDN: str = "https://static.philippdubach.com/"
+
 fn picture(blog: str, name: str, out: str, wide: u64) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    // Some posts give the picture's whole address.
+    let name = if name.starts_with(CDN) { name[CDN.len()..name.len()].clone() } else { name }
     if !safe_picture(name) { return 1 }
     let file = "$blog/tmp/preview/static/local-cdn/$name"
     if !(std.sys.Fs.exists(file) ?? false) {
@@ -231,7 +343,7 @@ fn picture(blog: str, name: str, out: str, wide: u64) -> u8 needs { std.sys.Fs, 
         std.sys.Fs.make_dir_all(dir) ?? return 1
         file = "$dir/${writer.posts.hash_of(name)}"
         if !(std.sys.Fs.exists(file) ?? false) {
-            let (ok, _) = curl(["-f", "-m", "60", "-o", "$file.part", "https://static.philippdubach.com/cdn-cgi/image/width=1200,quality=80,format=auto/$name"], [])
+            let (ok, _) = curl(["-f", "-m", "60", "-o", "$file.part", "${CDN}cdn-cgi/image/width=1200,quality=80,format=auto/$name"], [])
             if !ok { return 1 }
             std.sys.Fs.rename("$file.part", file) ?? return 1
         }

@@ -1,0 +1,109 @@
+namespace writer.app.tests
+
+fn with(md: str) -> writer.app.App { writer.app.App { blog: "", file: "x.md", check_open: true, ed: writer.edit.Ed.open_post(writer.doc.parse("+++\ntitle = \"T\"\n+++\n$md"), "T") } }
+
+fn issue(block: u64, original: str, to: str) -> writer.claude.Issue { writer.claude.Issue { block, category: "clarity", kind: "K", original: original.clone(), replacement: .Some(to.clone()), why: "" } }
+
+fn claude_marks(a: writer.app.App) -> Vec<u64> { [m.block for m in a.marks if !(m.ai is .None)] }
+
+test "a suggestion stays with its paragraph and never jumps to another one" {
+    let a = with("\nThe same words here.\n\nThe same words here.\n")
+    let second = a.ed.block(2).id
+    a.asked = [(b.id, b.text.clone()) for b in a.ed.doc.blocks]
+    a.ai = [issue(second, "same words", "words")]
+    a.place_marks()
+    assert claude_marks(a) == [2]
+    // A new block above moves it along.
+    a.ed.sel = writer.edit.Sel.at(writer.edit.Pos { block: 1, at: 20 })
+    a.ed.enter()
+    a.ed.type_text("New one.")
+    a.place_marks()
+    assert claude_marks(a) == [3]
+    // The words went from its paragraph, though the first still has them.
+    a.ed.put_text(3, 0, a.ed.block(3).text.len(), "Something else.")
+    a.place_marks()
+    assert claude_marks(a).len() == 0
+}
+
+test "a split paragraph keeps its suggestions" {
+    let a = with("\nFirst part. The same words here.\n\nLast.\n")
+    a.asked = [(b.id, b.text.clone()) for b in a.ed.doc.blocks]
+    a.ai = [issue(a.ed.block(1).id, "same words", "words")]
+    a.ed.sel = writer.edit.Sel.at(writer.edit.Pos { block: 1, at: 11 })
+    a.ed.enter()
+    a.place_marks()
+    assert claude_marks(a) == [2]
+}
+
+test "Pangram's flags follow the paragraph and go when it changes" {
+    let a = with("\n## Head\n\nOne.\n\nTwo.\n")
+    a.shown = [(b.id, b.text.clone()) for b in a.ed.doc.blocks]
+    let d = writer.worker.Verdict {}
+    for i in 1..4 { d.flagged.push(writer.worker.Flag { id: a.ed.block(i).id, kind: "ai", label: "AI", confidence: "" }) }
+    a.verdict = .Some(move d)
+    assert [at for (at, _) in a.flags()] == [2, 3]
+    a.ed.put_text(2, 0, 3, "Uno")
+    assert [at for (at, _) in a.flags()] == [3]
+}
+
+fn change(file: str) -> writer.publish.Change { writer.publish.Change { file: file.clone(), title: file.clone() } }
+
+test "publish keeps the user's ticks" {
+    let a = with("\nOne.\n")
+    a.panel = .Publish
+    let s = writer.publish.State { branch: "main", upstream: "origin/main", waiting: 1, files: [change("a.md"), change("b.md")] }
+    a.take_state(s)
+    assert a.chosen == ["a.md", "b.md"]
+    assert a.text == "Edit 2 posts"
+    a.chosen = []
+    a.take_state(s)
+    assert a.chosen.len() == 0
+    s.files.push(change("c.md"))
+    a.take_state(s)
+    assert a.chosen == ["c.md"]
+    // Behind the question nothing gets a tick any more, and a post that is gone loses its own.
+    a.confirm = true
+    s.files.push(change("d.md"))
+    a.take_state(s)
+    assert a.chosen == ["c.md"] && a.confirm
+    s.files = [change("d.md")]
+    s.waiting = 0
+    a.take_state(s)
+    assert a.chosen.len() == 0 && !a.confirm
+}
+
+test "what a card shows" {
+    let (t, m) = writer.app.card_text("It is a very nice day.", 8, 17, .Some("nice"))
+    assert t.contains("very") && t.contains("nice") && m.len() > 0
+    let (t, m) = writer.app.card_text("One  two.", 3, 5, .Some(" "))
+    assert t == "One␣␣␣two."
+    assert m.len() == 2 && m[0].kind is .Del && m[1].kind is .Ins
+    let (t, m) = writer.app.card_text("In the order of a hundred.", 0, 12, .None)
+    assert t == "“In the order”" && m.len() == 0
+    assert writer.app.is_word("Zürich") && writer.app.is_word("don't") && !writer.app.is_word("a") && !writer.app.is_word("two words") && !writer.app.is_word("42")
+}
+
+test "the preview's port" {
+    assert writer.app.port_of("http://127.0.0.1:1313/") == "1313"
+    assert writer.app.port_of("http://localhost:41234/blog/") == ""
+    assert writer.app.port_of("http://localhost/") == ""
+}
+
+test "the window's title" {
+    let a = with("\nOne.\n")
+    assert a.window_title() == "T"
+    a.file = ""
+    assert a.window_title() == "Writer"
+}
+
+test "what a quit would lose" {
+    let a = with("\nOne.\n")
+    assert a.pending() == ""
+    a.panel = .New
+    assert a.pending() == ""
+    a.text = "A title"
+    assert a.pending() != ""
+    a.panel = .None
+    a.checking = true
+    assert a.pending() != ""
+}

@@ -1,0 +1,98 @@
+/// Turns copied markdown into the HTML and the plain text that other programs paste.
+namespace writer.rich
+
+priv fn safe(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// The words of a block with a tag around each styled stretch.
+priv fn inline(b: writer.doc.Block, from: u64, to: u64) -> str {
+    let cuts: Vec<u64> = [from, to]
+    for m in b.marks { for at in [m.from, m.to] { if at > from && at < to { cuts.push(at) } } }
+    for i in from..to { if b.text.byte(i) == '\n' { cuts.push(i); cuts.push(i + 1) } }
+    cuts.sort()
+    let out = ""
+    for k in 1..cuts.len() {
+        let (f, t) = (cuts[k - 1], cuts[k])
+        if t <= f { continue }
+        if b.text.byte(f) == '\n' { out.push(if writer.layout.hard_break(b, f) { "<br>" } else { " " }); continue }
+        let piece = safe(b.text[f..t].clone())
+        for m in b.marks {
+            if m.from > f || m.to < t { continue }
+            piece = match m.kind {
+                .Bold => "<strong>$piece</strong>", .Italic => "<em>$piece</em>", .Strike => "<s>$piece</s>", .Code => "<code>$piece</code>"
+                .Link => "<a href=\"${safe(writer.edit.address(m.href))}\">$piece</a>"
+                _ => piece
+            }
+        }
+        out.push(piece)
+    }
+    out
+}
+
+priv fn deep(b: writer.doc.Block) -> u64 { let n: u64 = 0; while n < b.pre.len() && b.pre.byte(n) == ' ' { n += 1 }; n }
+
+priv fn table(b: writer.doc.Block) -> str {
+    let out = "<table>"
+    let cells = b.cells()
+    let cols = b.pre.len()
+    for i in 0..cells.len() {
+        let tag = if i < cols { "th" } else { "td" }
+        if i % cols == 0 { out.push("<tr>") }
+        out.push("<$tag>${inline(b, cells[i].0, cells[i].1)}</$tag>")
+        if i % cols == cols - 1 { out.push("</tr>") }
+    }
+    out.push("</table>")
+    out
+}
+
+pub fn html(md: str, math: bool) -> str {
+    let (_, blocks) = writer.doc.parse_blocks(md, math)
+    let out = ""
+    // The lists that are open: how deep each stands, and its tag.
+    let open: Vec<(u64, str)> = []
+    let quote = false
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        let list = b.kind.is_list()
+        while open.len() > 0 && (!list || open[open.len() - 1].0 > deep(b)) { let (_, tag) = open[open.len() - 1].clone(); out.push("</li></$tag>"); open.truncate(open.len() - 1) }
+        if quote && !(b.kind is .Quote) { out.push("</blockquote>"); quote = false }
+        let words = if b.kind is .Table { "" } else { inline(b, 0, b.text.len()) }
+        match b.kind {
+            .Bullet | .Number => {
+                let tag = if b.kind is .Bullet { "ul" } else { "ol" }
+                if open.len() > 0 && open[open.len() - 1].0 == deep(b) { out.push("</li>") } else { out.push("<$tag>"); open.push((deep(b), tag.clone())) }
+                out.push("<li>$words")
+            }
+            .Quote => { if !quote { out.push("<blockquote>"); quote = true }; out.push("<p>$words</p>") }
+            .Head(n) => out.push("<h$n>$words</h$n>")
+            .Table => out.push(table(b))
+            .Rule => out.push("<hr>")
+            .Code => {
+                // The fences are not part of the code.
+                let lines = b.text.split("\n")
+                let code = ""
+                for k in 1..lines.len() { if k + 1 < lines.len() { code.push(lines[k]); code.push("\n") } }
+                out.push("<pre><code>${safe(code)}</code></pre>")
+            }
+            .Image => { let name = writer.doc.arg_of(b.text, "src"); out.push("<img src=\"${safe(if name.contains("://") { name } else { "https://static.philippdubach.com/$name" })}\" alt=\"${safe(writer.doc.arg_of(b.text, "alt"))}\">") }
+            .Math | .Html | .Short => out.push("<p>${safe(b.text)}</p>")
+            // Words from the middle of one paragraph go into the text around them.
+            _ => out.push(if blocks.len() == 1 { words } else { "<p>$words</p>" })
+        }
+    }
+    while open.len() > 0 { let (_, tag) = open[open.len() - 1].clone(); out.push("</li></$tag>"); open.truncate(open.len() - 1) }
+    if quote { out.push("</blockquote>") }
+    out
+}
+
+pub fn plain(md: str, math: bool) -> str {
+    let (_, blocks) = writer.doc.parse_blocks(md, math)
+    let out = ""
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        if i > 0 { out.push(if b.kind.is_list() && blocks[i - 1].kind.is_list() { "\n" } else { "\n\n" }) }
+        for _ in 0..if b.kind.is_list() { deep(b) } else { 0 } { out.push(" ") }
+        out.push(match b.kind { .Bullet => "• ", .Number => "${b.pre.trim()} ", _ => "" })
+        out.push(b.text)
+    }
+    out
+}

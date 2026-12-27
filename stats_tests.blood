@@ -8,4 +8,26 @@ test "words, sentences and times" {
     assert writer.stats.num(1234567) == "1,234,567"
     assert writer.stats.duration(500, 238) == "2 min"
     assert writer.stats.duration(0, 238) == "0 s"
+    assert writer.stats.duration(3, 238) == "1 s"
+    assert writer.stats.duration(6, 238) == "2 s"
+}
+
+test "a sentence may end with a quote or a bracket" {
+    assert writer.stats.measure(["He said “no.” Then (as before.) he left. Version 3.5 came."]).sentences == 4
+    let s = writer.stats.measure(["ab 12 😀"])
+    assert s.characters == 8
+    assert s.per_word == 1.0
+}
+
+test "long sentences count runs of letters and digits" {
+    let t = ""
+    for _ in 0..16 { t.push("well-known ") }
+    assert writer.stats.measure(["${t}end."]).long == 1
+    assert writer.stats.measure(["Short one. And 3.5 more."]).long == 0
+}
+
+test "markdown is counted without its marks" {
+    let s = writer.stats.of_markdown("+++\ntitle = \"T\"\n+++\n\n# Not counted\n\nOne **two** [three](http://x.y).\n\n- four\n- five\n\n```\ncode\n```\n")
+    assert s.words == 5
+    assert s.paragraphs == 3
 }

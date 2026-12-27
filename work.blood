@@ -4,17 +4,20 @@ namespace writer.app
 // --- Jobs ---
 
 /// Starts this program again as `writer --job ARGS`.
-fn App.start(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+fn App.start(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } { a.start_fed(mut c, kind, args, "") }
+
+/// The same, with `secret` on the job's standard input.
+fn App.start_fed(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, args: Vec<str>, secret: str) needs { std.sys.Process, std.sys.Fs } {
     let all: Vec<str> = ["--job"]
     for x in args { all.push(x.clone()) }
     let me = a.me.clone()
-    a.start_program(mut c, kind, "/", me, all)
+    a.start_program(mut c, kind, "/", me, all, secret)
 }
 
-fn App.start_program(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, folder: str, program: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+fn App.start_program(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, folder: str, program: str, args: Vec<str>, secret: str) needs { std.sys.Process, std.sys.Fs } {
     std.sys.Fs.make_dir_all(a.dir) ?? return
     a.job_no += 1
-    if writer.jobs.start("${a.dir}/${a.job_no}", kind, folder, program, args) is .Some(j) { a.jobs.push(j.clone()) }
+    if writer.jobs.start("${a.dir}/${a.job_no}", kind, folder, program, args, secret) is .Some(j) { a.jobs.push(j.clone()) }
     if !a.ticking && a.jobs.len() > 0 { a.ticking = true; c.after(DEEPER, .Tick) }
 }
 
@@ -59,14 +62,31 @@ fn App.tick(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, 
 
 fn App.done(mut a: App, mut c: ui.Cmds<Msg>, j: writer.jobs.Job) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
     match j.kind {
-        .Keys => a.keys = j.said().trim().clone()
+        .Keys => {
+            a.keys = j.said().trim().clone()
+            if a.key_told is .Some(i) {
+                a.key_told = .None
+                let text = if i < a.keys.len() && a.keys.byte(i) == '1' { "The ${KEYS[i].1} key is stored in the Keychain." } else { "The ${KEYS[i].1} key is no longer in the Keychain." }
+                if a.panel is .Settings { a.note = text } else { a.say(mut c, text) }
+            }
+        }
+        .SetKey { which } => {
+            let said = j.said().trim().clone()
+            a.bad = said != "ok"
+            if said == "ok" { a.key_told = .Some(which) }
+            else {
+                let text = if said == "" { "The key could not be stored." } else { said }
+                if a.panel is .Settings { a.note = text } else { a.say(mut c, text) }
+            }
+            a.start(mut c, .Keys, ["keys"])
+        }
         .Pull => {
             let p = std.json.decode<writer.publish.Pull>(j.said()) ?? writer.publish.Pull { state: "failed", message: "no answer" }
             match p.state {
                 "updated" => { a.say(mut c, "Pulled ${p.commits} new commit${if p.commits == 1 { "" } else { "s" }} from Forgejo."); a.list(); a.look_again(mut c) }
                 "current" => a.say(mut c, "The blog is up to date with Forgejo.")
                 "local" => a.say(mut c, "Not pulled: ${p.message}. Publish is off on this branch.")
-                _ => a.say(mut c, "Could not pull from Forgejo: ${p.message}")
+                _ => a.complain("Could not pull from Forgejo: ${p.message}")
             }
             a.start(mut c, .State, ["state", a.blog.clone()])
         }
@@ -77,17 +97,19 @@ fn App.done(mut a: App, mut c: ui.Cmds<Msg>, j: writer.jobs.Job) needs { std.sys
         .Publish => {
             a.pushing = false
             a.confirm = false
+            let posts = a.chosen.len()
             let s = std.json.decode<writer.publish.State>(j.said()) ?? writer.publish.State { error: "The publish step stopped early. ${j.complained().trim()}" }
             if s.error == "" {
                 if a.panel is .Publish { a.shut(mut c) }
-                a.say(mut c, "Pushed ${s.commit} to ${if s.remote != "" { s.remote } else { s.upstream }}. The blog deploys now.")
+                let what = if s.commit != "" { s.commit.clone() } else { "${s.pushed} commit${if s.pushed == 1 { "" } else { "s" }}" }
+                a.say(mut c, "Pushed $what to ${if s.remote != "" { s.remote } else { s.upstream }}${if posts == 0 { "" } else { ": $posts post${if posts == 1 { "" } else { "s" }}" }}. The blog deploys now.")
                 a.take_state(s)
             } else {
                 a.note = s.error.clone()
                 a.bad = true
                 let why = s.error.clone()
                 a.take_state(s)
-                if !(a.panel is .Publish) { a.say(mut c, why) }
+                if !(a.panel is .Publish) { a.complain(why) }
             }
         }
         .Rewrite => a.show_rewrite(j, true)
@@ -99,14 +121,10 @@ fn App.done(mut a: App, mut c: ui.Cmds<Msg>, j: writer.jobs.Job) needs { std.sys
         }
         .Picture { name } => a.take_picture(name, "${j.base}.rgba")
         .Preview => {
-            let was = a.starting
-            a.starting = false
-            a.url = ""
-            if was {
-                a.bad = true
-                a.note = "Hugo stopped."
-                for line in "${j.said()}\n${j.complained()}".lines() { let l = std.text.lower(line); if l.contains("error") || l.contains("not installed") || l.contains("no such file") { a.note = line.trim().clone() } }
-            }
+            // Only a Hugo that ended by itself comes here; `stop` drops the job.
+            let why = if a.starting { "Hugo stopped." } else { "The preview stopped by itself." }
+            for line in "${j.said()}\n${j.complained()}".lines() { let l = std.text.lower(line); if l.contains("error") || l.contains("not installed") || l.contains("no such file") { why = line.trim().clone() } }
+            a.no_preview(why)
         }
     }
     for end in [".out", ".err", ".rgba", ".json", ".stream", ".json.send"] { if std.sys.Fs.exists("${j.base}$end") ?? false { std.sys.Fs.remove("${j.base}$end") ?? continue } }
@@ -145,34 +163,29 @@ fn App.put_file(a: App, path: str, text: str) needs { std.sys.Fs } {
 
 // --- Pictures ---
 
-/// The value of `key="…"` in a shortcode.
-pub fn arg_of(source: str, key: str) -> str {
-    let what = " $key=\""
-    let i = source.find(what) ?? return ""
-    let from = i + what.len()
-    let to = source.find_from("\"", from) ?? return ""
-    source[from..to].clone()
-}
-
+/// The size of what stands in the place of a block's text, or nothing when the text shows.
 fn art_size(pics: Vec<Pic>, b: writer.doc.Block, col: f32) -> Option<(f32, f32)> {
-    if !(b.kind is .Image) { return .None }
-    let name = arg_of(b.text, "src")
+    if !b.folds() { return .None }
+    if b.kind is .Rule { return .Some((col, 20.0)) }
+    if b.kind is .Short { return .Some((col, match writer.doc.card_of(b.text) { "readnext" => 46.0, "disclaimer" => 24.0, _ => 44.0 })) }
+    let name = writer.doc.arg_of(b.text, "src")
+    let wide = writer.doc.arg_of(b.text, "width")
+    let part = (std.num.parse_f64(wide.replace("%", "").replace("px", "")) ?? 80.0).to_f32()
+    let w = std.f32.max(80.0, std.f32.min(col, if wide.ends_with("px") { part } else { col * part / 100.0 }))
     for p in pics {
-        if p.name != name || p.w <= 0.0 || p.state is .Missing { continue }
-        let wide = arg_of(b.text, "width").replace("%", "")
-        let part = (std.num.parse_f64(if wide == "" { "80" } else { wide }) ?? 80.0).to_f32() / 100.0
-        let w = std.f32.max(80.0, std.f32.min(col, COLUMN * part))
-        return .Some((w, std.f32.round(w * p.h / p.w)))
+        if p.name != name { continue }
+        if p.state is .Missing { return .Some((w, 60.0)) }
+        if p.w > 0.0 { return .Some((w, std.f32.round(w * p.h / p.w))) }
     }
-    .None
+    .Some((w, std.f32.round(w * 0.56)))
 }
 
 /// Lists the pictures of the page, with the sizes the blog already knows.
 fn App.want_pictures(mut a: App) {
     if !(a.show is .Rich) { return }
     for b in a.ed.doc.blocks {
-        if !(b.kind is .Image) { continue }
-        let name = arg_of(b.text, "src")
+        if !(b.kind is .Image) || !b.folds() { continue }
+        let name = writer.doc.arg_of(b.text, "src")
         if name == "" { continue }
         let known = false
         for p in a.pics { if p.name == name { known = true } }
@@ -191,7 +204,7 @@ fn App.next_picture(a: App) -> Option<u64> {
         let j = a.page.block_at(a.scroll - TOP)
         while j < a.page.laid.len() && a.page.tops[j] < a.scroll + a.view_h() * 2.0 {
             if a.ed.block(j).kind is .Image {
-                let name = arg_of(a.ed.block(j).text, "src")
+                let name = writer.doc.arg_of(a.ed.block(j).text, "src")
                 for i in 0..a.pics.len() { if a.pics[i].name == name && a.pics[i].state is .Want { return .Some(i) } }
             }
             j += 1
@@ -261,6 +274,8 @@ fn App.spell_visible(mut a: App) needs { writer.mac.Mac } {
 }
 
 fn App.learn(mut a: App, word: str) needs { std.sys.Fs } {
+    // The other Writer may have added words since this one read them.
+    a.dictionary = std.json.decode<Vec<str>>(std.sys.Fs.read_text("${a.config}/dictionary.json") ?? "[]") ?? a.dictionary.clone()
     if !a.dictionary.contains(word) { a.dictionary.push(word.clone()) }
     a.dictionary.sort()
     a.write_config("dictionary.json", std.json.encode(a.dictionary))
@@ -293,19 +308,18 @@ fn App.place_marks(mut a: App) {
     for k in 0..a.ai.len() {
         if a.gone.contains(k) { continue }
         let s = a.ai[k]
-        // The block may have moved: look at the same place first, then around it.
-        for far in 0..n {
-            let spot: Option<(u64, u64, u64)> = .None
-            for up in [true, false] {
-                if (up && far > s.block) || (!up && s.block + far >= n) { continue }
-                let i = if up { s.block - far } else { s.block + far }
-                if i >= n || a.ed.block(i).kind.is_source() { continue }
-                if writer.claude.locate(a.ed.block(i).text, s.original) is .Some((from, to)) { spot = .Some((i, from, to)); break }
+        // Only the block that Claude read counts, or the new one behind it when it was split.
+        for i in 0..n {
+            if a.ed.block(i).id != s.block { continue }
+            let split = i + 1 < n && !a.was_asked(a.ed.block(i + 1).id)
+            for at in i..if split { i + 2 } else { i + 1 } {
+                if a.ed.block(at).kind.is_source() { continue }
+                if writer.claude.locate(a.ed.block(at).text, s.original) is .Some((from, to)) {
+                    all.push(Mark { block: at, from, to, category: s.category.clone(), kind: s.kind.clone(), replacement: s.replacement.clone(), why: s.why.clone(), ai: .Some(k) })
+                    break
+                }
             }
-            if spot is .Some((block, from, to)) {
-                all.push(Mark { block, from, to, category: s.category.clone(), kind: s.kind.clone(), replacement: s.replacement.clone(), why: s.why.clone(), ai: .Some(k) })
-                break
-            }
+            break
         }
     }
     let kept: Vec<Mark> = []
@@ -316,6 +330,60 @@ fn App.place_marks(mut a: App) {
     }
     kept.sort_by({ x, y => x.block.cmp(y.block).then(x.from.cmp(y.from)).then(x.to.cmp(y.to)) })
     a.marks = move kept
+    a.cards_due = true
+    // A category without suggestions has no chip to switch it off again.
+    let some = false
+    for m in a.marks { if m.category == a.filter { some = true } }
+    if !some { a.filter = "" }
+}
+
+fn App.was_asked(a: App, id: u64) -> bool { for (x, _) in a.asked { if x == id { return true } }; false }
+
+/// What the card of a suggestion shows: the words with the change marked in them, and for a very
+/// short fix the words around it, with signs for its spaces.
+pub fn card_text(text: str, from: u64, to: u64, new: Option<str>) -> (str, Vec<writer.doc.Mark>) {
+    let was = text[from..to].clone()
+    let .Some(fresh) = new else { return ("“${shorten(was, 180)}”", []) }
+    if was.trim().len() >= 4 { return compare(was, fresh) }
+    let lo = if from > 24 { text.floor_char_boundary(from - 24) } else { 0 }
+    let hi = if to + 24 < text.len() { text.floor_char_boundary(to + 24) } else { text.len() }
+    let out = "${if lo > 0 { "…" } else { "" }}${text[lo..from]}"
+    let marks: Vec<writer.doc.Mark> = []
+    for old in [true, false] {
+        let part = if old { was.clone() } else { fresh.clone() }
+        let kind = if old { writer.doc.MarkKind.Del } else { writer.doc.MarkKind.Ins }
+        if part == "" { continue }
+        let at = out.len()
+        out.push(part.replace(" ", "␣"))
+        marks.push(writer.doc.Mark { from: at, to: out.len(), kind })
+    }
+    out.push(text[to..hi])
+    if hi < text.len() { out.push("…") }
+    (out.replace("\n", " "), marks)
+}
+
+fn shorten(s: str, n: u64) -> str { if s.len() > n { "${s[0..s.floor_char_boundary(n)]} …" } else { s.clone() } }
+
+/// Width of the text on a card.
+pub const CARD_W: f32 = 278.0
+
+/// Lays out the words of the cards; the same words are laid out only once.
+fn App.lay_cards(mut a: App) needs { writer.layout.Ruler } {
+    if !a.cards_due || !a.check_open { return }
+    a.cards_due = false
+    if a.drawn.len() > 2000 { a.drawn = std.Map.new() }
+    let names: Vec<str> = []
+    for m in a.marks {
+        let (text, marks) = card_text(a.ed.block(m.block).text, m.from, m.to, m.replacement)
+        let name = "${if marks.len() > 0 { "${marks[0].from}.${marks[0].to}" } else { "" }}|$text"
+        for x in marks { name.push(if x.kind is .Del { "-" } else { "+" }) }
+        if !a.drawn.contains(name) {
+            let b = writer.doc.Block { kind: .Diff, raw: "", gap: "", pre: "card", text: text.clone(), marks: marks.clone(), rev: 1 }
+            a.drawn.insert(name.clone(), Card { text, laid: writer.layout.lay(b, .None, CARD_W, .None) })
+        }
+        names.push(move name)
+    }
+    a.cards = move names
 }
 
 fn App.issue(mut a: App, mut c: ui.Cmds<Msg>, i: u64, act: Act) needs { std.sys.Fs } {
@@ -334,7 +402,8 @@ fn App.issue(mut a: App, mut c: ui.Cmds<Msg>, i: u64, act: Act) needs { std.sys.
 }
 
 /// Takes every suggestion in the chosen category that has a replacement, from the end to the start.
-fn App.accept_all(mut a: App) {
+fn App.accept_all(mut a: App, mut c: ui.Cmds<Msg>) {
+    let done: u64 = 0
     let i = a.marks.len()
     let last: (u64, u64) = (a.ed.doc.blocks.len(), 0)
     while i > 0 {
@@ -347,7 +416,11 @@ fn App.accept_all(mut a: App) {
         a.ed.put_text(m.block, m.from, m.to, to)
         if m.ai is .Some(k) { a.gone.push(k) }
         last = (m.block, m.from)
+        done += 1
     }
+    a.check_bad = false
+    a.check_note = "Accepted $done suggestion${if done == 1 { "" } else { "s" }}. Cmd+Z undoes them one by one."
+    c.focus(page_id())
     a.panel = .None
     a.active = .None
 }
@@ -367,15 +440,19 @@ pub fn App.edited_count(a: App) -> u64 { let n: u64 = 0; for i in 0..a.ed.doc.bl
 fn App.run_check(mut a: App, mut c: ui.Cmds<Msg>, only: bool) needs { std.sys.Fs, std.sys.Process } {
     if a.checking || !(a.show is .Rich) { return }
     let system = writer.claude.system(a.config, "check")
-    if system == "" { a.say(mut c, "Put your instructions for the check in ${a.config}/prompts/check.md first."); return }
+    if system == "" { a.complain("Put your instructions for the check in ${a.config}/prompts/check.md first."); return }
     let units = ""
     let scope = ""
+    let asked: Vec<(u64, str)> = []
+    let only_these: Vec<u64> = []
     for i in 0..a.ed.doc.blocks.len() {
         let b = a.ed.block(i)
         let .Some(kind) = unit_type(b.kind) else { continue }
         if b.text.trim() == "" { continue }
-        units.push("[u$i $kind] ${b.text.replace("\n", " ")}\n")
-        if only && a.edited(i) { if scope != "" { scope.push(" ") }; scope.push("u$i") }
+        asked.push((b.id, b.text.clone()))
+        let n = asked.len()
+        units.push("[u$n $kind] ${b.text.replace("\n", " ")}\n")
+        if only && a.edited(i) { if scope != "" { scope.push(" ") }; scope.push("u$n"); only_these.push(n) }
     }
     if units == "" || (only && scope == "") { return }
     let front = a.ed.doc.front
@@ -387,7 +464,9 @@ fn App.run_check(mut a: App, mut c: ui.Cmds<Msg>, only: bool) needs { std.sys.Fs
     ]
     if !only { a.ai = []; a.gone = []; a.score = .None; a.tones = []; a.verdict_note = "" }
     else { for k in 0..a.ai.len() { for m in a.marks { if m.ai is .Some(x) && x == k && a.edited(m.block) { a.gone.push(k) } } } }
-    a.sent = [b.text.clone() for b in a.ed.doc.blocks]
+    a.asked = move asked
+    a.scope = move only_these
+    a.sending = [b.text.clone() for b in a.ed.doc.blocks]
     a.check_from = a.ai.len()
     let body = writer.claude.body(a.settings.checkModel, a.settings.checkEffort, system, [writer.claude.Turn { mine: true, parts }])
     let base = a.next_base()
@@ -408,9 +487,10 @@ priv fn cents(d: f64) -> str {
 fn App.show_check(mut a: App, j: writer.jobs.Job, finished: bool) needs { std.sys.Fs } {
     let got = a.stream_answer(j.base, finished)
     let r = writer.claude.report(got.text, finished)
+    r.fit(a.asked, a.scope)
     // Keep the earlier suggestions and replace this run's with what has arrived so far.
     let keep: Vec<writer.claude.Issue> = []
-    for k in 0..a.check_from { keep.push(a.ai[k].clone()) }
+    for k in 0..std.num.min<u64>(a.check_from, a.ai.len()) { keep.push(a.ai[k].clone()) }
     for i in r.issues { keep.push(i.clone()) }
     if keep.len() != a.ai.len() || finished { a.ai = move keep; a.place_marks() }
     let n = r.issues.len()
@@ -419,9 +499,11 @@ fn App.show_check(mut a: App, j: writer.jobs.Job, finished: bool) needs { std.sy
     a.check_note = if n > 0 { "$some so far…" } else if got.thinking { "$name is reading the post…" } else { a.check_note.clone() }
     if !finished { return }
     a.checking = false
-    if r.score is .Some(_) { a.score = r.score; a.tones = r.tones.clone(); a.verdict_note = r.note.clone() }
+    if r.score is .Some(_) && a.scope.len() == 0 { a.score = r.score; a.tones = r.tones.clone(); a.verdict_note = r.note.clone() }
     let why = if got.error != "" { got.error.clone() } else if !got.done { let t = j.said().trim().clone(); if t != "" { t } else { "The check stopped early." } } else { "" }
     a.check_bad = why != ""
+    // After a failed check the edited paragraphs still wait for one.
+    if why == "" { a.sent = a.sending.clone() }
     a.check_note = if why != "" { why } else { "$some from $name, about ${cents(got.dollars)}. Click an underline or a card." }
 }
 
@@ -430,13 +512,31 @@ fn App.run_detect(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.P
     let units: Vec<writer.worker.Unit> = []
     for i in 0..a.ed.doc.blocks.len() {
         if unit_type(a.ed.block(i).kind) is .None || a.ed.block(i).text.trim() == "" { continue }
-        units.push(writer.worker.Unit { id: i, text: a.ed.block(i).text.clone() })
+        units.push(writer.worker.Unit { id: a.ed.block(i).id, text: a.ed.block(i).text.clone() })
     }
     if units.len() == 0 { return }
+    a.shown = [(u.id, u.text.clone()) for u in units]
     let base = a.next_base()
     a.put_file("$base.json", std.json.encode(units))
     a.detecting = true
     a.start(mut c, .Detect, ["detect", "$base.json"])
+}
+
+/// The blocks that Pangram took for machine-written, headings aside. A block that changed since is
+/// not among them.
+pub fn App.flags(a: App) -> Vec<(u64, writer.worker.Flag)> {
+    let out: Vec<(u64, writer.worker.Flag)> = []
+    let .Some(d) = a.verdict else { return out }
+    if d.flagged.len() == 0 { return out }
+    for i in 0..a.ed.doc.blocks.len() {
+        let b = a.ed.block(i)
+        if b.kind is .Head(_) { continue }
+        for f in d.flagged {
+            if f.id != b.id { continue }
+            for (id, text) in a.shown { if id == b.id && text == b.text { out.push((i, f.clone())) } }
+        }
+    }
+    out
 }
 
 // --- Rewriting ---
@@ -462,32 +562,38 @@ fn App.open_rewrite(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process } {
     a.ask_lo = lo
     a.ask_hi = hi
     a.ask_md = md
-    a.ask_part = if a.ed.sel.is_empty() { "" } else { a.ed.selected_md().trim().clone() }
+    a.ask_part = if a.ed.sel.is_empty() { "" } else { a.ed.selected_text().trim().clone() }
     a.ask_rev = a.ed.rev
     a.turns = []
+    a.raw = ""
     a.result = ""
+    a.by_hand = false
     a.writing = false
     a.diff_text = ""
     let n = hi - lo
     a.note = "${if n == 1 { "One block goes" } else { "$n blocks go" }} to Claude, with the whole post as context."
 }
 
-fn App.send_rewrite(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+fn App.send_rewrite(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, writer.layout.Ruler } {
     let what = a.text.trim().clone()
     if what == "" || a.writing { return }
     let system = writer.claude.system(a.config, "rewrite")
-    if system == "" { a.say(mut c, "Put your instructions for rewriting in ${a.config}/prompts/rewrite.md first."); return }
+    // What was changed by hand is what the next answer builds on.
+    if a.by_hand { a.turn_by_hand(mut c) }
+    if system == "" { a.complain("Put your instructions for rewriting in ${a.config}/prompts/rewrite.md first."); return }
     if a.result == "" {
+        a.ask_model = a.settings.model.clone()
+        a.ask_effort = a.settings.effort.clone()
         a.turns = [writer.claude.Turn { mine: true, parts: [
             "<article>\n${a.file_text()}\n</article>",
             "<blocks>\n${a.ask_md}\n</blocks>\n\n<selection>\n${a.ask_part}\n</selection>\n\n<instruction>\n$what\n</instruction>",
         ] }]
     } else {
-        a.turns.push(writer.claude.Turn { mine: false, parts: [a.result.clone()] })
-        a.turns.push(writer.claude.Turn { mine: true, parts: ["<instruction>$what</instruction>\n\nReturn the full replacement markdown for the same blocks again."] })
+        a.turns.push(writer.claude.Turn { mine: false, parts: [a.result.clone()], raw: a.raw.clone() })
+        a.turns.push(writer.claude.Turn { mine: true, parts: ["<instruction>\n$what\n</instruction>\n\nReturn the full replacement markdown for the same blocks again."] })
     }
     let base = a.next_base()
-    a.put_file("$base.json", writer.claude.body(a.settings.model, a.settings.effort, system, a.turns))
+    a.put_file("$base.json", writer.claude.body(a.ask_model, a.ask_effort, system, a.turns))
     a.writing = true
     a.bad = false
     a.note = "Sending…"
@@ -506,7 +612,7 @@ pub fn bare(text: str) -> str {
 fn App.show_rewrite(mut a: App, j: writer.jobs.Job, finished: bool) needs { std.sys.Fs, writer.layout.Ruler } {
     let got = a.stream_answer(j.base, finished)
     if got.text != "" && !finished { a.note = "Writing…"; a.lay_diff(got.text, []) }
-    else if got.thinking && !finished { a.note = "${writer.claude.model_name(a.settings.model)} is thinking…" }
+    else if got.thinking && !finished { a.note = "${writer.claude.model_name(a.ask_model)} is thinking…" }
     if !finished { return }
     a.writing = false
     let why = if got.error != "" { got.error.clone() } else if !got.done { let t = j.said().trim().clone(); if t != "" { t } else { "The answer stopped early." } } else { "" }
@@ -519,7 +625,8 @@ fn App.show_rewrite(mut a: App, j: writer.jobs.Job, finished: bool) needs { std.
         return
     }
     a.result = bare(got.text)
-    a.text = ""
+    a.raw = got.raw.clone()
+    a.set_ask("")
     let (t, m) = compare(a.ask_md, a.result)
     a.lay_diff(t, m)
     a.note = "${writer.claude.model_name(got.model)}, about ${cents(got.dollars)}. Red is removed, green is new. Nothing is saved until you press Save."
@@ -529,7 +636,7 @@ pub const DIFF_W: f32 = 600.0
 
 fn App.lay_diff(mut a: App, text: str, marks: Vec<writer.doc.Mark>) needs { writer.layout.Ruler } {
     let b = writer.doc.Block { kind: .Diff, raw: "", gap: "", text: text.clone(), marks: marks.clone(), rev: 1 }
-    a.diff = writer.layout.lay(b, .None, DIFF_W - 28.0, .None, true)
+    a.diff = writer.layout.lay(b, .None, DIFF_W - 28.0, .None)
     a.diff_text = text.clone()
 }
 
@@ -574,10 +681,59 @@ priv fn one_a_line(words: Vec<str>) -> str {
 fn App.apply_rewrite(mut a: App, mut c: ui.Cmds<Msg>) {
     if a.result == "" || a.writing { return }
     if a.ask_rev != a.ed.rev { a.note = "The text changed meanwhile. Close this and select it again."; a.bad = true; return }
-    let md = a.result.clone()
+    let md = if a.by_hand { a.pad.text() } else { a.result.clone() }
+    if md.trim() == "" { a.note = "The text is empty. To delete the blocks, delete them on the page."; a.bad = true; return }
     a.ed.put_blocks(a.ask_lo, a.ask_hi, md)
+    a.by_hand = false
     a.panel = .None
     c.focus(page_id())
+}
+
+/// Puts the answer into the pad, or takes it from there and shows the changes again.
+fn App.turn_by_hand(mut a: App, mut c: ui.Cmds<Msg>) needs { writer.layout.Ruler } {
+    if a.result == "" || a.writing { return }
+    if a.by_hand {
+        let text = a.pad.text()
+        // The answer as Claude gave it no longer says what stands here.
+        if text != a.result { a.raw = "" }
+        a.result = move text
+        a.by_hand = false
+        let (t, m) = compare(a.ask_md, a.result)
+        a.lay_diff(t, m)
+        c.focus(field_id(.Rewrite))
+    } else {
+        a.by_hand = true
+        let text = a.result.clone()
+        a.fill_pad(mut c, text)
+    }
+}
+
+// --- Keys ---
+
+pub const KEYS: [(str, str); 2] = [("anthropic", "Anthropic"), ("pangram", "Pangram")]
+
+/// Stores the key that the user copied. The key goes to the job through its standard input only.
+fn App.key_in(mut a: App, mut c: ui.Cmds<Msg>, which: u64) needs { std.sys.Process, std.sys.Fs, ui.WindowHost } {
+    let (id, name) = KEYS[which]
+    a.confirm = false
+    let text = (a.from_clip() ?? "").trim().clone()
+    if !writer.worker.good_key(id, text) {
+        a.bad = true
+        a.note = "The clipboard holds no $name key. ${if which == 0 { "Create one at platform.claude.com, copy it, then press the button again. It starts with sk-ant-." } else { "Copy the key from your Pangram account, then press the button again." }}"
+        return
+    }
+    a.bad = false
+    a.note = if which == 0 { "Checking the key with Anthropic…" } else { "Storing the key…" }
+    a.start_fed(mut c, .SetKey { which }, ["setkey", id.clone(), a.settings.model.clone()], text)
+}
+
+fn App.key_out(mut a: App, mut c: ui.Cmds<Msg>, which: u64) needs { std.sys.Process, std.sys.Fs } {
+    let (id, name) = KEYS[which]
+    if !a.confirm || a.pick != which { a.confirm = true; a.pick = which; a.bad = false; a.note = "Remove the $name key from the Keychain? Both Writers use it. Press Remove again to do it."; return }
+    a.confirm = false
+    a.pick = 0
+    a.note = "Removing the key…"
+    a.start(mut c, .SetKey { which }, ["dropkey", id.clone()])
 }
 
 // --- Preview ---
@@ -589,21 +745,40 @@ fn App.slug(a: App) -> str {
     if s == "" || !drafts || s != writer.posts.slugify(s) { "" } else { s }
 }
 
-fn App.preview(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+/// Starts the preview, or with `again` starts it over: on the same port, without a new browser tab.
+fn App.preview(mut a: App, mut c: ui.Cmds<Msg>, again: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     a.stop(.Preview)
-    let args: Vec<str> = [writer.publish.PATHS, "hugo", "server", "--bind", "127.0.0.1", "--renderToMemory", "--disableFastRender"]
-    if a.prefs.drafts { args.push("--buildDrafts") }
-    if a.prefs.future { args.push("--buildFuture") }
     a.starting = true
     a.url = ""
     a.note = ""
     a.bad = false
-    let blog = a.blog.clone()
-    a.start_program(mut c, .Preview, blog, "/usr/bin/env", args)
+    a.again = again && a.port != ""
+    // The old Hugo needs a moment to let go of the port.
+    if a.again { c.after(std.time.Duration { ns: 600_000_000 }, .Again) } else { a.port = ""; a.run_hugo(mut c) }
 }
 
-fn App.show_preview(mut a: App, j: writer.jobs.Job) needs { std.sys.Fs, std.sys.Process } {
+/// Says why there is no preview: in its panel, or else where the user sees it.
+fn App.no_preview(mut a: App, why: str) {
+    a.starting = false
+    a.again = false
+    a.port = ""
+    a.url = ""
+    if a.panel is .Preview { a.note = why.clone(); a.bad = true } else { a.complain(why) }
+}
+
+fn App.run_hugo(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let args: Vec<str> = [writer.publish.PATHS, "hugo", "server", "--bind", "127.0.0.1", "--renderToMemory", "--disableFastRender"]
+    if a.prefs.drafts { args.push("--buildDrafts") }
+    if a.prefs.future { args.push("--buildFuture") }
+    if a.port != "" { args.push("--port"); args.push(a.port.clone()) }
+    a.since = std.sys.Clock.wall().ns
+    let blog = a.blog.clone()
+    a.start_program(mut c, .Preview, blog, "/usr/bin/env", args, "")
+}
+
+fn App.show_preview(mut a: App, j: writer.jobs.Job) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !a.starting { return }
+    if std.sys.Clock.wall().ns - a.since > 90_000_000_000 { a.stop(.Preview); a.no_preview("Hugo did not start within 90 seconds."); return }
     let log = j.said()
     let what = "Web Server is available at "
     let i = log.find(what) ?? return
@@ -612,7 +787,18 @@ fn App.show_preview(mut a: App, j: writer.jobs.Job) needs { std.sys.Fs, std.sys.
     a.url = log[from..to].trim().clone()
     a.starting = false
     if !a.url.starts_with("http://") && !a.url.starts_with("https://") { return }
-    a.open_preview()
+    a.port = port_of(a.url)
+    let again = a.again
+    a.again = false
+    if !again { a.open_preview() }
+}
+
+/// The port of an address such as http://127.0.0.1:1313/, or "".
+pub fn port_of(url: str) -> str {
+    let parts = url.split(":")
+    if parts.len() < 3 { return "" }
+    let p = parts[2].replace("/", "")
+    if (std.num.parse_u64(p) ?? 0) == 0 { "" } else { p }
 }
 
 fn App.open_preview(mut a: App) needs { std.sys.Process } {
@@ -625,13 +811,22 @@ fn App.open_preview(mut a: App) needs { std.sys.Process } {
 // --- Publish ---
 
 fn App.take_state(mut a: App, s: writer.publish.State) {
-    let first = a.git is .None
-    if first || a.chosen.len() == 0 { a.chosen = [f.file.clone() for f in s.files] }
-    else { a.chosen = [f.file.clone() for f in s.files if a.chosen.contains(f.file)] }
-    if a.panel is .Publish && first {
-        a.text = if s.files.len() == 1 { "Edit ${s.files[0].title}" } else if s.files.len() > 1 { "Edit ${s.files.len()} posts" } else { "" }
+    if a.pushing { a.git = .Some(s.clone()); return }
+    if a.tick_all {
+        a.chosen = [f.file.clone() for f in s.files]
+        if a.panel is .Publish {
+            a.tick_all = false
+            if s.error != "" { a.note = s.error.clone(); a.bad = true }
+            let t = if s.files.len() == 1 { "Edit ${s.files[0].title}" } else if s.files.len() > 1 { "Edit ${s.files.len()} posts" } else { "" }
+            a.text = if t.len() > 200 { t[0..t.floor_char_boundary(200)].clone() } else { t }
+        }
+    } else {
+        // The user's choice stays. Only a post that was not in the list before gets its tick.
+        let known: Vec<str> = if a.git is .Some(g) { [f.file.clone() for f in g.files] } else { Vec.new() }
+        a.chosen = [f.file.clone() for f in s.files if a.chosen.contains(f.file) || (!a.confirm && !known.contains(f.file))]
     }
     a.git = .Some(s.clone())
+    if a.confirm && a.panel is .Publish && !a.can_push() { a.confirm = false }
 }
 
 /// Why nothing can be pushed now, or nothing.
@@ -644,15 +839,24 @@ pub fn App.blocked(a: App) -> str {
 
 pub fn App.can_push(a: App) -> bool {
     let .Some(g) = a.git else { return false }
-    !a.pushing && a.blocked() == "" && (a.chosen.len() > 0 || g.waiting > 0) && (a.chosen.len() == 0 || a.text.trim().len() >= 3)
+    !a.pushing && !a.tick_all && a.blocked() == "" && (a.chosen.len() > 0 || g.waiting > 0) && (a.chosen.len() == 0 || a.text.trim().len() >= 3)
 }
 
 fn App.step_publish(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !a.can_push() { return }
     let now = std.sys.Clock.wall().ns
-    if !a.confirm { a.confirm = true; a.confirm_at = now; a.note = ""; a.bad = false; return }
+    if !a.confirm {
+        a.confirm = true
+        a.confirm_at = now
+        a.note = ""
+        a.bad = false
+        // The question must be about the files as they are now.
+        a.start(mut c, .State, ["state", a.blog.clone()])
+        return
+    }
     // A double click must not confirm.
     if now - a.confirm_at < 700_000_000 { return }
+    if now - a.confirm_at > 300_000_000_000 { a.confirm = false; a.note = "This confirmation has expired. Start again."; a.bad = true; return }
     let base = a.next_base()
     a.put_file("$base.json", std.json.encode(writer.publish.Order { files: a.chosen.clone(), message: a.text.trim().clone() }))
     a.pushing = true
@@ -687,9 +891,10 @@ fn App.go(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, st
             if a.ed.footnote(n, text) { a.pick = 0; a.shut(mut c); a.wake(mut c) } else { a.note = "Put the cursor in the text where the footnote mark goes."; a.bad = true }
         }
         .Publish => a.step_publish(mut c)
-        .Preview => if a.url != "" { a.open_preview() } else if !a.starting { a.preview(mut c) }
+        .Preview => if a.url != "" { a.open_preview() } else if !a.starting { a.preview(mut c, false) }
         .Rewrite => a.send_rewrite(mut c)
-        .Unsaved => { a.panel = .None; if a.save(mut c) { a.unsaved = false; a.go_on(mut c) } }
+        .Markdown => a.apply_markdown(mut c)
+        .Unsaved | .Conflict => { let force = a.panel is .Conflict; a.panel = .None; if a.save(mut c, force) { a.unsaved = false; a.go_on(mut c) } }
         .Settings | .Stats => a.shut(mut c)
         _ => {}
     }
@@ -699,7 +904,9 @@ fn App.go(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, st
 fn App.picked(mut a: App, mut c: ui.Cmds<Msg>, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler, writer.mac.Mac } {
     match a.panel {
         .None => a.slash_pick(mut c, i)
-        .Stats => { a.prefs.count = COUNTS[i].clone(); a.keep() }
+        .Stats => { a.prefs.count = COUNTS[i].clone(); a.prefs.told = 3; a.show_tip = false; a.keep() }
+        .Menu => { a.panel = .None; if i < a.menu.len() { let cmd = a.menu[i].1; a.run(mut c, cmd) } }
+        .Pending => { if i == 0 { a.panel = a.was } else { a.panel = .None; a.leave(mut c, .Quit) } }
         .Link => { a.ed.set_link(""); a.shut(mut c) }
         .Spell => {
             let Spot { block, from, to } = a.spot
@@ -710,10 +917,15 @@ fn App.picked(mut a: App, mut c: ui.Cmds<Msg>, i: u64) needs { std.sys.Fs, std.s
         }
         .Unsaved => {
             if i == 0 { a.then = .Nothing; a.panel = .None; c.focus(page_id()) }
-            else { a.panel = .None; a.unsaved = false; a.go_on(mut c) }
+            else {
+                a.panel = .None
+                // A new draft still needs its title. Until then the changes stay on the page, unsaved.
+                if !(a.then is .New) { a.unsaved = false }
+                a.go_on(mut c)
+            }
         }
-        .Rewrite => { if i < PRESETS.len() { a.text = PRESETS[i].1.clone(); a.send_rewrite(mut c) } else { a.apply_rewrite(mut c) } }
-        .Preview => { a.stop(.Preview); a.url = ""; a.starting = false }
+        .Rewrite => { if i < PRESETS.len() { a.set_ask(PRESETS[i].1); c.focus(field_id(.Rewrite)) } else { a.apply_rewrite(mut c) } }
+        .Preview => { a.stop(.Preview); a.url = ""; a.port = ""; a.again = false; a.starting = false }
         .Publish => {
             let .Some(g) = a.git else { return }
             if a.confirm { a.confirm = false }

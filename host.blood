@@ -2,11 +2,14 @@
 namespace writer.host
 
 /// The page's typeface; the layout's face numbers point at these.
-pub const FONTS: [(u8, str); 4] = [
+pub const FONTS: [(u8, str); 6] = [
     (writer.layout.SERIF, "IowanOldStyle-Roman"),
     (writer.layout.SERIF_ITALIC, "IowanOldStyle-Italic"),
     (writer.layout.SERIF_BOLD, "IowanOldStyle-Bold"),
     (writer.layout.SERIF_BOLD_ITALIC, "IowanOldStyle-BoldItalic"),
+    // The system font has no slanted face by name; only table cells need one.
+    (writer.layout.SANS_ITALIC, "HelveticaNeue-Italic"),
+    (writer.layout.SANS_BOLD_ITALIC, "HelveticaNeue-BoldItalic"),
 ]
 
 pub layer WindowRuler(host: u64): writer.layout.Ruler needs { ui.WindowHost } {

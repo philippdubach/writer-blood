@@ -1,0 +1,146 @@
+/// The colours of the markdown view: which part of a line is a heading, a link, code and so on.
+/// The rules are those of writer-app's markdown view.
+namespace writer.colour
+
+// What a character is. Where two rules meet, the higher number wins.
+pub const FRONT: u8 = 1
+pub const HEAD: u8 = 2
+pub const LINK: u8 = 3
+pub const KEY: u8 = 4
+pub const MARK: u8 = 5
+pub const CODE: u8 = 6
+pub const SHORT: u8 = 7
+
+/// Things that may run over several lines: their sign in the context, where they open and close.
+priv const LONG: [(str, str, str, u8); 4] = [("c", "<!--", "-->", MARK), ("$$", "$$$$", "$$$$", CODE), ("s", "{{<", ">}}", SHORT), ("p", "{{%", "%}}", SHORT)]
+
+priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0u8 } }
+
+priv fn has(s: str, i: u64, what: str) -> bool {
+    if i + what.len() > s.len() { return false }
+    for k in 0..what.len() { if s.byte(i + k) != what.byte(k) { return false } }
+    true
+}
+
+/// Where `what` stands next, from `i` on.
+priv fn find(s: str, what: str, i: u64) -> Option<u64> {
+    let k = i
+    while k + what.len() <= s.len() { if has(s, k, what) { return .Some(k) }; k += 1 }
+    .None
+}
+
+priv fn wordy(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
+
+priv fn put(mut out: Vec<u8>, from: u64, to: u64, what: u8) { for i in from..if to < out.len() { to } else { out.len() } { if out[i] < what { out[i] = what } } }
+
+/// The kind of each byte of `line`, and the context of the line after it. `ctx` is empty for plain
+/// text, "f" in the front matter, "`" or "~" in a code block, or a sign from `LONG`. A "!" says
+/// that what opens on this line never closes, so it is no more than text.
+pub fn read(line: str, ctx: str) -> (Vec<u8>, str) {
+    let n = line.len()
+    let out: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let closes = !ctx.contains("!")
+    if ctx.starts_with("f") {
+        put(mut out, 0, n, FRONT)
+        let k: u64 = 0
+        while k < n && wordy(line.byte(k)) { k += 1 }
+        if k > 0 && line[k..n].trim().starts_with("=") { put(mut out, 0, k, KEY) }
+        return (move out, if line.starts_with("+++") { "" } else { "f" })
+    }
+    if ctx.starts_with("`") || ctx.starts_with("~") {
+        put(mut out, 0, n, CODE)
+        let c = ctx.byte(0)
+        return (move out, if at(line, 0) == c && at(line, 1) == c && at(line, 2) == c && line.trim().len() == 3 { "" } else { ctx.clone() })
+    }
+    let i: u64 = 0
+    for (sign, _, close, what) in LONG {
+        if ctx != sign { continue }
+        let end = line.find(close) ?? { put(mut out, 0, n, what); return (move out, ctx.clone()) }
+        i = end + close.len()
+        put(mut out, 0, i, what)
+    }
+    if i == 0 {
+        if closes && (line.starts_with("```") || line.starts_with("~~~")) { put(mut out, 0, n, CODE); return (move out, line[0..1].clone()) }
+        let h: u64 = 0
+        while at(line, h) == '#' { h += 1 }
+        if h > 0 && h < 7 && at(line, h) == ' ' { put(mut out, 0, n, HEAD); put(mut out, 0, h, MARK) }
+        let t = line.trim()
+        if t == "---" || t == "***" || t == "___" { put(mut out, 0, n, MARK) }
+        let k: u64 = 0
+        while at(line, k) == ' ' || at(line, k) == '\t' { k += 1 }
+        let c = at(line, k)
+        if c == '>' { put(mut out, k, k + 1, MARK) }
+        if (c == '-' || c == '*' || c == '+') && at(line, k + 1) == ' ' { put(mut out, k, k + 1, MARK) }
+        let d = k
+        while at(line, d) >= '0' && at(line, d) <= '9' { d += 1 }
+        if d > k && (at(line, d) == '.' || at(line, d) == ')') && at(line, d + 1) == ' ' { put(mut out, k, d + 1, MARK) }
+    }
+    while i < n {
+        let b = line.byte(i)
+        if (b == '*' || b == '_') && at(line, i + 1) == b { put(mut out, i, i + 2, MARK); i += 2; continue }
+        if b == '`' {
+            if find(line, "`", i + 1) is .Some(e) && e > i + 1 { put(mut out, i, e + 1, CODE); i = e + 1; continue }
+        }
+        if b == '[' {
+            if find(line, "]", i) is .Some(e) {
+                if at(line, i + 1) == '^' && e > i + 2 { put(mut out, i, e + 1, LINK) }
+                else if at(line, e + 1) == '(' { put(mut out, i, i + 1, MARK) }
+            }
+        }
+        if b == ']' && at(line, i + 1) == '(' {
+            if find(line, ")", i) is .Some(e) { put(mut out, i, e + 1, LINK) }
+        }
+        let far = i
+        for (sign, open, close, what) in LONG {
+            if !has(line, i, open) { continue }
+            if find(line, close, i + open.len()) is .Some(e) { far = e + close.len(); put(mut out, i, far, what) }
+            else if closes { put(mut out, i, n, what); return (move out, sign.clone()) }
+        }
+        i = if far > i { far } else { i + 1 }
+    }
+    (move out, "")
+}
+
+/// What ends the context `ctx`.
+priv fn ends(line: str, ctx: str) -> bool {
+    if ctx == "`" { return line.starts_with("```") && line.trim().len() == 3 }
+    if ctx == "~" { return line.starts_with("~~~") && line.trim().len() == 3 }
+    for (sign, _, close, _) in LONG { if ctx == sign { return line.contains(close) } }
+    true
+}
+
+/// The context of every line of `lines`.
+pub fn contexts(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let ctx = if lines.len() > 1 && lines[0].starts_with("+++") { "f" } else { "" }
+    for i in 0..lines.len() {
+        // The first line of three plus signs opens the front matter, it does not close it.
+        if i == 0 && ctx == "f" { out.push("f"); continue }
+        let (_, next) = read(lines[i], ctx)
+        let here = ctx.clone()
+        if ctx == "" && next != "" {
+            let shut = false
+            for j in i + 1..lines.len() { if ends(lines[j], next) { shut = true; break } }
+            if !shut { here = "!"; next = "" }
+        }
+        out.push(move here)
+        ctx = move next
+    }
+    out
+}
+
+test "colours of single lines" {
+    let (k, _) = read("## A **b** [c](d) `e` [^1]", "")
+    assert k[0] == MARK && k[3] == HEAD && k[5] == MARK && k[7] == HEAD
+    assert k[11] == MARK && k[12] == HEAD && k[13] == LINK && k[16] == LINK
+    assert k[18] == CODE && k[22] == LINK
+    let (f, next) = read("title = \"x\"", "f")
+    assert f[0] == KEY && f[6] == FRONT && next == "f"
+}
+
+test "colours that run over several lines" {
+    let c = contexts(["+++", "a = 1", "+++", "", "```js", "x", "```", "{{< a", "b >}} c", "```", "open"])
+    assert c[0] == "f" && c[1] == "f" && c[2] == "f" && c[3] == "" && c[4] == ""
+    assert c[5] == "`" && c[6] == "`" && c[7] == "" && c[8] == "s"
+    assert c[9] == "!" && c[10] == ""
+}

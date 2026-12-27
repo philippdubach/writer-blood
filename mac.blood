@@ -1,4 +1,4 @@
-/// The Mac's spell checker and dark mode, through mac/writer_mac.m.
+/// The Mac's spell checker, dark mode and menus, through mac/writer_mac.m.
 namespace writer.mac
 
 pub extern service Mac {
@@ -6,6 +6,9 @@ pub extern service Mac {
     fn spell(text: [u8], mut out: [u64]) -> u64 = "writer_mac_spell"
     fn guesses(word: [u8], mut out: [u8]) -> u64 = "writer_mac_guesses"
     fn learn(word: [u8]) = "writer_mac_learn"
+    fn menus(host: u64) = "writer_mac_menus"
+    fn copy(md: [u8], html: [u8], plain: [u8]) = "writer_mac_copy"
+    fn copied(mut out: [u8]) -> u64 = "writer_mac_copied"
 }
 
 /// Byte ranges of the misspelled words in `text`.
@@ -23,4 +26,17 @@ pub fn guesses(word: str) -> Vec<str> needs { Mac } {
     let n = Mac.guesses(std.bytes.of_str(word).view_of(), mut room)
     let all = std.text.from_utf8_slice(room[0..n]) ?? return []
     [w.clone() for w in all.split("\n") if w != ""]
+}
+
+/// Puts a copied text on the clipboard as formatted text, as plain text and, for this app, as markdown.
+pub fn copy(md: str, html: str, plain: str) needs { Mac } { Mac.copy(std.bytes.of_str(md).view_of(), std.bytes.of_str(html).view_of(), std.bytes.of_str(plain).view_of()) }
+
+/// The markdown that this app copied, while nothing else took the clipboard; else "".
+pub fn copied() -> str needs { Mac } {
+    let none: [u8; 1] = [0]
+    let n = Mac.copied(mut none)
+    if n == 0 { return "" }
+    let room: Vec<u8> = Vec.filled<u8>(n, 0)
+    let _ = Mac.copied(mut room)
+    std.text.from_utf8_slice(room.view_of()) ?? ""
 }

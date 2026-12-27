@@ -28,7 +28,11 @@ pub fn model_name(id: str) -> str {
 }
 
 /// One message of the talk, from the user or from Claude.
-pub struct Turn { pub mine: bool, pub parts: Vec<str> }
+pub struct Turn {
+    pub mine: bool, pub parts: Vec<str>
+    /// An answer's content blocks as they came, thinking included; it goes back in place of `parts`.
+    pub raw: str = ""
+}
 
 fn commas(parts: Vec<str>) -> str {
     let out = ""
@@ -40,7 +44,7 @@ pub fn body(model: str, effort: str, system: str, turns: Vec<Turn>) -> str {
     let messages: Vec<str> = []
     for t in turns {
         let parts: Vec<str> = ["{\"type\":\"text\",\"text\":${std.json.encode(p)}}" for p in t.parts]
-        messages.push("{\"role\":\"${if t.mine { "user" } else { "assistant" }}\",\"content\":[${commas(parts)}]}")
+        messages.push("{\"role\":\"${if t.mine { "user" } else { "assistant" }}\",\"content\":[${if t.raw != "" { t.raw.clone() } else { commas(parts) }}]}")
     }
     "{\"model\":${std.json.encode(model)},\"max_tokens\":64000,\"stream\":true,\"system\":${std.json.encode(system)},\"messages\":[${commas(messages)}],\"output_config\":{\"effort\":${std.json.encode(effort)}},\"cache_control\":{\"type\":\"ephemeral\"},\"fallbacks\":\"default\"}"
 }
@@ -53,6 +57,8 @@ pub struct Answer {
     pub error: str = ""
     pub model: str = ""
     pub dollars: f64 = 0.0
+    /// The content blocks for the next question of the same talk, as JSON.
+    pub raw: str = ""
 }
 
 pub fn get(v: std.json.Value, path: str) -> Option<std.json.Value> {
@@ -89,6 +95,12 @@ pub struct Stream {
     usage_made: f64 = 0.0
     usage_read: f64 = 0.0
     usage_out: f64 = 0.0
+    /// The content blocks so far: kind, and the block as JSON.
+    blocks: Vec<(str, str)> = []
+    kind: str = ""
+    text: str = ""
+    signature: str = ""
+    other: str = ""
 }
 
 priv fn error_answer(raw: str) -> Answer {
@@ -111,12 +123,32 @@ priv fn Stream.event(mut s: Stream, line: str) {
             s.usage_made = number_of(v, "message.usage.cache_creation_input_tokens")
             s.usage_read = number_of(v, "message.usage.cache_read_input_tokens")
         }
-        "content_block_start" => { if text_of(v, "content_block.type") == "thinking" { s.answer.thinking = true } }
-        "content_block_delta" => { if text_of(v, "delta.type") == "text_delta" { s.answer.text.push(text_of(v, "delta.text")) } }
+        "content_block_start" => {
+            s.kind = text_of(v, "content_block.type")
+            if s.kind == "thinking" { s.answer.thinking = true }
+            s.text = ""
+            s.signature = ""
+            s.other = match get(v, "content_block") { .Some(b) => std.json.encode(b), .None => "" }
+        }
+        "content_block_delta" => match text_of(v, "delta.type") {
+            "text_delta" => { let t = text_of(v, "delta.text"); s.answer.text.push(t); s.text.push(t) }
+            "thinking_delta" => s.text.push(text_of(v, "delta.thinking"))
+            "signature_delta" => s.signature.push(text_of(v, "delta.signature"))
+            _ => {}
+        }
+        "content_block_stop" => {
+            let json = match s.kind {
+                "text" => if s.text == "" { "" } else { "{\"type\":\"text\",\"text\":${std.json.encode(s.text)}}" }
+                "thinking" => "{\"type\":\"thinking\",\"thinking\":${std.json.encode(s.text)},\"signature\":${std.json.encode(s.signature)}}"
+                _ => s.other.clone()
+            }
+            if json != "" { s.blocks.push((s.kind.clone(), move json)) }
+            s.answer.raw = replay(s.blocks)
+        }
         "message_delta" => {
             s.usage_out = number_of(v, "usage.output_tokens")
             match text_of(v, "delta.stop_reason") {
-                "refusal" => s.answer.error = "The model declined this request."
+                "refusal" => { let why = text_of(v, "delta.stop_details.category"); s.answer.error = "The model declined this request${if why == "" { "" } else { " ($why)" }}." }
                 "max_tokens" => s.answer.error = "The answer was cut off at the token limit."
                 _ => {}
             }
@@ -127,10 +159,22 @@ priv fn Stream.event(mut s: Stream, line: str) {
     }
 }
 
+/// After a change of model in the middle of an answer, the thinking before the change cannot go back.
+priv fn replay(blocks: Vec<(str, str)>) -> str {
+    let last: u64 = 0
+    for i in 0..blocks.len() { if blocks[i].0 == "fallback" { last = i } }
+    let out: Vec<str> = []
+    for i in 0..blocks.len() { if i >= last || !(blocks[i].0 == "thinking" || blocks[i].0 == "redacted_thinking") { out.push(blocks[i].1.clone()) } }
+    commas(out)
+}
+
 priv fn Stream.price(mut s: Stream) {
-    for m in models() {
-        if m.id == s.answer.model { s.answer.dollars = (s.usage_in * m.input + s.usage_made * m.input * 1.25 + s.usage_read * m.read + s.usage_out * m.output) / 1000000.0 }
-    }
+    // An unknown model costs as much as the first one, so the figure is not too low.
+    let all = models()
+    let k: u64 = 0
+    for i in 0..all.len() { if all[i].id == s.answer.model { k = i } }
+    let m = all[k]
+    s.answer.dollars = (s.usage_in * m.input + s.usage_made * m.input * 1.25 + s.usage_read * m.read + s.usage_out * m.output) / 1000000.0
 }
 
 /// Adds new bytes. At `finished`, a last line without a newline is consumed too.
@@ -188,7 +232,7 @@ pub struct Issue {
 }
 
 @derive(Eq, Show)
-pub struct Report { pub issues: Vec<Issue> = [], pub score: Option<u64> = .None, pub tones: Vec<str> = [], pub note: str = "" }
+pub struct Report { pub dropped: u64 = 0, pub issues: Vec<Issue> = [], pub score: Option<u64> = .None, pub tones: Vec<str> = [], pub note: str = "" }
 
 /// Reads the finished lines of a check. A unit's name is `u` and its block's number.
 pub fn report(text: str, finished: bool) -> Report {
@@ -215,6 +259,26 @@ pub fn report(text: str, finished: bool) -> Report {
         r.issues.push(Issue { block, category: text_of(v, "category"), kind: text_of(v, "type"), original, replacement: to, why: text_of(v, "explanation") })
     }
     r
+}
+
+const KNOWN: [str; 7] = ["correctness", "clarity", "engagement", "delivery", "consistency", "flow", "ai"]
+
+priv fn known(c: str) -> bool { for k in KNOWN { if k == c { return true } }; false }
+
+priv fn first(s: str, n: u64) -> str { if s.len() > n { s[0..s.floor_char_boundary(n)].clone() } else { s.clone() } }
+
+/// Keeps the suggestions that belong to what was asked: `asked` holds the stable number and the text
+/// of unit 1, 2 and so on, and `scope` the units to check, or none for all of them. The block of
+/// a suggestion becomes that stable number.
+pub fn Report.fit(mut r: Report, asked: Vec<(u64, str)>, scope: Vec<u64>) {
+    let good: Vec<Issue> = []
+    for i in std.mem.take(mut r.issues) {
+        if i.block == 0 || i.block > asked.len() || !known(i.category) || (scope.len() > 0 && !scope.contains(i.block)) { r.dropped += 1; continue }
+        let (id, text) = asked[i.block - 1]
+        if locate(text, i.original) is .None { r.dropped += 1; continue }
+        good.push(Issue { block: id, category: i.category.clone(), kind: first(if i.kind == "" { i.category } else { i.kind }, 60), original: i.original.clone(), replacement: i.replacement.clone(), why: first(i.why, 400) })
+    }
+    r.issues = move good
 }
 
 priv fn straight(s: str) -> str { s.replace("’", "'").replace("‘", "'").replace("“", "\"").replace("”", "\"").replace("\u{a0}", " ").replace("\n", " ") }

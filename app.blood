@@ -11,12 +11,12 @@ pub const COLUMN: f32 = 720.0
 pub enum Cmd {
     Bold, Italic, Strike, Code, Link, Plain, H2, H3, Bullets, Numbers, Quote, Footnote, Picture, Source, Front
     Rewrite, Check, Preview, Publish, Settings, Side, New, Save, Reveal, Undo, Redo, All, Copy, Cut, Paste, Stats
-    Find, Next, Back, Pull, Quit
+    Find, Next, Back, Pull, Quit, Insert, Block, Larger, Smaller, ActualSize, Drop
 }
 
 /// The one floating panel that is open.
 @derive(Copy, Eq, std.Show)
-pub enum Panel { None, Find, Stats, New, Link, Footnote, Publish, Preview, Settings, Rewrite, Spell, Issue, Unsaved }
+pub enum Panel { None, Find, Stats, New, Link, Footnote, Publish, Preview, Settings, Rewrite, Spell, Issue, Unsaved, Conflict, Markdown, Pending, Menu }
 
 /// What the page shows: the post as it reads, its markdown, or its front matter.
 @derive(Copy, Eq, std.Show)
@@ -37,9 +37,20 @@ pub enum Msg {
     Start { file: str, quiet: bool }
     Size { info: ui.WindowInfo }
     Page { e: ui.InputEvent }
+    Pad { e: ui.InputEvent }
+    /// The mouse and the keys on the question field of the rewrite and the footnote.
+    Ask { e: ui.InputEvent }
     Blink { turn: u64 }
     Tick
     Pictures
+    /// The mouse came to the number in the bar or left it; a moment later the statistics follow.
+    Near { on: bool }
+    Peek { turn: u64, open: bool }
+    /// The mouse is on a post in the sidebar whose title is cut or that has dots.
+    Over { i: Option<u64>, y: f32 }
+    Tip { turn: u64 }
+    /// Starts Hugo again after the old one has let go of its port.
+    Again
     Hush { turn: u64 }
     Open { file: str }
     Fold { year: str }
@@ -59,6 +70,11 @@ pub enum Msg {
     AcceptAll
     Detect
     Goto { block: u64 }
+    /// Shows the rewrite as text to edit, or its changes again.
+    ByHand
+    /// Stores the key from the clipboard, or removes the stored one.
+    KeyIn { which: u64 }
+    KeyOut { which: u64 }
     Close
 }
 
@@ -72,6 +88,10 @@ pub struct Prefs {
     frontInSource: bool = false
     hints: bool = true
     side: bool = true
+    /// The size of everything in the window, in percent.
+    zoom: u64 = 100
+    /// How often the hint in the statistics was shown.
+    told: u64 = 0
     drafts: bool = true
     future: bool = false
     audience: str = "knowledgeable"
@@ -100,6 +120,9 @@ pub struct Mark {
 /// A line of the sidebar.
 pub enum Row { Year { name: str, count: u64, open: bool }, Month { name: str }, Post { i: u64, title: str } }
 
+/// A suggestion's words with the change marked in them, ready to draw.
+pub struct Card { pub text: str, pub laid: writer.layout.Laid }
+
 /// A stretch of one block, from byte `from` to `to`.
 @derive(Copy)
 pub struct Spot { pub block: u64 = 0, pub from: u64 = 0, pub to: u64 = 0 }
@@ -111,13 +134,22 @@ pub struct App {
     pub me: str = ""
     pub dir: str = ""
     pub host: u64 = 0
+    /// The clipboard of a test run, which leaves the user's alone.
+    pub clip: Option<str> = .None
     pub w: f32 = 1180.0
     pub h: f32 = 820.0
     pub dark: bool = false
+    /// A test run asks for the dark colours.
+    pub night: bool = false
+    /// The size of a new window. After that `w` and `h` follow the window.
+    pub first_w: f32 = 1180.0
+    pub first_h: f32 = 820.0
     pub quiet: bool = false
     pub prefs: Prefs = Prefs {}
     pub settings: writer.claude.Settings = writer.claude.Settings {}
     pub dictionary: Vec<str> = []
+    /// The key that was just stored or removed, until its new state is read.
+    pub key_told: Option<u64> = .None
     pub keys: str = ""
 
     pub posts: Vec<writer.posts.Post> = []
@@ -130,6 +162,8 @@ pub struct App {
     /// The file's name, cut to fit the bar.
     pub name: str = ""
     pub date: str = ""
+    pub draft: bool = false
+    pub unlisted: bool = false
     pub base: str = ""
     pub ed: writer.edit.Ed = writer.edit.Ed.open(writer.doc.parse(""))
     pub page: writer.layout.Page = writer.layout.Page {}
@@ -157,6 +191,9 @@ pub struct App {
 
     pub panel: Panel = .None
     pub text: str = ""
+    pub pad: Pad = Pad {}
+    /// The field of several lines for the instruction or the footnote; `text` follows it.
+    pub ask: Pad = Pad {}
     /// The panel's own line: what went wrong, or what it does now.
     pub note: str = ""
     pub bad: bool = false
@@ -168,10 +205,30 @@ pub struct App {
     pub then: Then = .Nothing
     pub toast: str = ""
     pub toast_turn: u64 = 0
+    /// An error stays until the user closes it.
+    pub toast_bad: bool = false
+    /// What the last save did, for the bar.
+    pub status: str = ""
     pub pick: u64 = 0
-    pub slash_off: u64 = 0
+    /// Where the "/" stands that opened the menu.
+    pub slash_at: Option<writer.edit.Pos> = .None
+    /// The panel under the question about quitting, and what would be lost.
+    pub was: Panel = .None
+    pub losing: str = ""
+    pub menu: Vec<(str, Cmd)> = []
+    /// The mouse is on the number in the bar or its panel; a click keeps the panel open.
+    pub near: bool = false
+    pub near_turn: u64 = 0
+    pub pinned: bool = false
+    pub show_tip: bool = false
+    pub over: Option<u64> = .None
+    pub over_y: f32 = 0.0
+    pub over_turn: u64 = 0
+    pub over_on: bool = false
 
     pub hits: Vec<(u64, u64, u64)> = []
+    /// The last words looked for.
+    pub sought: str = ""
     pub hit: u64 = 0
     pub stats: writer.stats.Stats = writer.stats.Stats {}
     pub part: Option<writer.stats.Stats> = .None
@@ -184,6 +241,8 @@ pub struct App {
 
     pub pics: Vec<Pic> = []
     pub sizes: std.json.Value = std.json.Value.Null
+    /// Pictures that the blog shows without a frame.
+    pub looks: std.json.Value = std.json.Value.Null
     /// Misspelled words by the change count of their block.
     pub spell: std.Map<u64, Vec<(u64, u64)>> = std.Map.new()
 
@@ -203,9 +262,19 @@ pub struct App {
     pub verdict_note: str = ""
     /// Blocks as Claude last saw them.
     pub sent: Vec<str> = []
+    /// The same for the check that runs now, and the units it may speak about, when not all.
+    pub sending: Vec<str> = []
+    pub scope: Vec<u64> = []
+    /// How a suggestion looks on its card, in the order of `marks`, and every one drawn before.
+    pub cards: Vec<str> = []
+    pub drawn: std.Map<str, Card> = std.Map.new()
+    pub cards_due: bool = false
     /// How many suggestions came from earlier checks.
     pub check_from: u64 = 0
     pub detecting: bool = false
+    /// The blocks of the last check and of the last question to Pangram: their stable numbers and texts.
+    pub asked: Vec<(u64, str)> = []
+    pub shown: Vec<(u64, str)> = []
     pub verdict: Option<writer.worker.Verdict> = .None
 
     pub ask_lo: u64 = 0
@@ -213,7 +282,14 @@ pub struct App {
     pub ask_md: str = ""
     pub ask_part: str = ""
     pub ask_rev: u64 = 0
+    /// The model and effort of the first question; the later ones of the same talk keep them.
+    pub ask_model: str = ""
+    pub ask_effort: str = ""
+    /// Claude's last answer as it came, thinking included, while nobody changed it by hand.
+    pub raw: str = ""
     pub turns: Vec<writer.claude.Turn> = []
+    /// The answer is in the pad, for changes by hand.
+    pub by_hand: bool = false
     pub writing: bool = false
     pub result: str = ""
     pub diff: writer.layout.Laid = writer.layout.Laid {}
@@ -221,16 +297,22 @@ pub struct App {
 
     pub git: Option<writer.publish.State> = .None
     pub chosen: Vec<str> = []
+    /// The next answer about the blog ticks every post: the panel was just opened.
+    pub tick_all: bool = true
     pub confirm: bool = false
     pub confirm_at: i64 = 0
     pub pushing: bool = false
     pub url: str = ""
     pub starting: bool = false
+    /// The preview's port, which a restart keeps so that the open browser tab still works.
+    pub port: str = ""
+    pub again: bool = false
+    pub since: i64 = 0
 }
 
 /// What moving the mouse selects while the button is down.
 @derive(Copy, Eq, std.Show)
-pub enum Drag { None, Bar, Chars, Words { from: writer.edit.Pos, to: writer.edit.Pos }, Blocks { block: u64 } }
+pub enum Drag { None, Bar, Chars { from: writer.edit.Pos }, Words { from: writer.edit.Pos, to: writer.edit.Pos }, Blocks { block: u64 } }
 
 pub const DEEPER: std.time.Duration = std.time.Duration { ns: 120_000_000 }
 
@@ -261,11 +343,8 @@ pub fn App.max_scroll(a: App) -> f32 {
 /// Brings the layout up to date with the text and the window.
 pub fn App.relayout(mut a: App) needs { writer.layout.Ruler } {
     let col = a.column()
-    // A selection that runs over several blocks leaves the pictures shut, so the page does not jump.
-    let caret = if a.ed.sel.anchor.block == a.ed.sel.head.block { a.ed.sel.head.block } else { a.ed.doc.blocks.len() }
-    // The pictures are read while the page changes, so the list steps aside for a moment.
     let pics = std.mem.take(mut a.pics)
-    a.page.update(a.ed.doc, col, caret) { b => art_size(pics, b, col) }
+    a.page.update(a.ed.doc, col) { b => art_size(pics, b, col) }
     a.pics = move pics
     a.scroll = std.f32.max(0.0, std.f32.min(a.scroll, a.max_scroll()))
 }
@@ -285,15 +364,23 @@ pub fn page_id() -> ui.Id { ui.key("root").child("base").child("main").child("pa
 
 pub fn field_id(p: Panel) -> ui.Id {
     let id = ui.key("root").child("float").child("across").child("panel")
-    if p is .Find { id.child("line").child("text") } else { id.child("text") }
+    if p is .Find { id.child("line").child("text") } else if p is .Rewrite | .Footnote { id.child("ask") } else { id.child("text") }
 }
 
 // --- Opening and saving ---
 
 pub fn App.say(mut a: App, mut c: ui.Cmds<Msg>, text: str) {
     a.toast = text.clone()
+    a.toast_bad = false
     a.toast_turn += 1
     c.after(std.time.Duration { ns: 6_000_000_000 }, .Hush { turn: a.toast_turn })
+}
+
+/// Says what went wrong, until the user closes it.
+pub fn App.complain(mut a: App, text: str) {
+    a.toast = text.clone()
+    a.toast_bad = true
+    a.toast_turn += 1
 }
 
 /// Reads the list of posts again and builds the sidebar's lines.
@@ -321,7 +408,7 @@ pub fn App.list_one(mut a: App) needs { std.sys.Fs, writer.layout.Ruler } {
             let found = false
             for k in 0..a.posts.len() { if a.posts[k].file == a.file { a.posts[k] = p.clone(); found = true } }
             if !found { a.posts.push(p) }
-            a.posts.sort_by({ x, y => "${y.date}${y.file}".cmp("${x.date}${x.file}") })
+            writer.posts.in_order(mut a.posts)
             a.lines()
         }
         .None => a.list()
@@ -382,14 +469,14 @@ pub fn fit(text: str, size: f32, width: f32) -> str needs { writer.layout.Ruler 
     "${text[0..cut].trim()}…"
 }
 
-pub fn App.load(mut a: App, file: str) needs { std.sys.Fs, ui.WindowHost, writer.layout.Ruler } {
-    let text = writer.posts.read(a.blog, file) ?? { a.toast = "$file cannot be read"; return }
+pub fn App.load(mut a: App, file: str) needs { std.sys.Fs, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
+    let text = writer.posts.read(a.blog, file) ?? { a.complain("$file cannot be read."); return }
     a.leave_nothing()
     a.base = writer.posts.hash_of(text)
     a.date = writer.posts.front_value(text, "date")
     a.ed = writer.edit.Ed.open_post(writer.doc.parse(text), writer.posts.front_value(text, "title"))
     a.page = writer.layout.Page {}
-    // The cursor starts in the text: a picture or a formula under it would show its source.
+    // The cursor starts in the text, not on a picture above it.
     for i in 1..a.ed.doc.blocks.len() {
         if a.ed.block(i).kind is .Para { a.ed.sel = writer.edit.Sel.at(writer.edit.Pos { block: i, at: 0 }); break }
     }
@@ -397,13 +484,27 @@ pub fn App.load(mut a: App, file: str) needs { std.sys.Fs, ui.WindowHost, writer
     a.name = fit(file, 12.5, 190.0)
     a.scroll = 0.0
     a.unsaved = false
+    a.status = ""
     a.seen = 0
+    if whole(a.ed) != text { a.complain("Warning: this post does not come back exactly as it was. Check the changes after saving.") }
+    // The sidebar shows the open post.
+    let year = ""
+    for p in a.posts { if p.file == a.file { year = year_of(p) } }
+    if a.closed.contains(year) { a.closed = [y.clone() for y in a.closed if y != year]; a.lines() }
 }
 
 /// Forgets everything that belongs to the post on the page.
-fn App.leave_nothing(mut a: App) needs { ui.WindowHost } {
+fn App.leave_nothing(mut a: App) needs { ui.WindowHost, std.sys.Process } {
     for p in a.pics { if p.state is .Ready { let _ = ui.WindowHost.release_image(a.host, p.id) } }
     a.pics = []
+    // Late answers belong to the post they were asked for.
+    for kind in [writer.jobs.Kind.Check, writer.jobs.Kind.Detect, writer.jobs.Kind.Rewrite] { a.stop(kind) }
+    a.checking = false
+    a.detecting = false
+    a.writing = false
+    a.check_from = 0
+    a.asked = []
+    a.slash_at = .None
     a.spell = std.Map.new()
     a.found = std.Map.new()
     a.show = .Rich
@@ -421,6 +522,10 @@ fn App.leave_nothing(mut a: App) needs { ui.WindowHost } {
     a.verdict = .None
     a.verdict_note = ""
     a.check_note = ""
+    a.check_bad = false
+    a.shown = []
+    a.scope = []
+    a.raw = ""
     a.turns = []
     a.result = ""
 }
@@ -428,7 +533,7 @@ fn App.leave_nothing(mut a: App) needs { ui.WindowHost } {
 /// A post's file: front matter, with the title when it changed, and text.
 fn whole(e: writer.edit.Ed) -> str {
     let out = e.doc.front.clone()
-    if e.doc.blocks[0].kind is .Head(0) && e.doc.blocks[0].dirty { out = writer.posts.set_front(out, "title", writer.posts.quoted(e.doc.blocks[0].text)) }
+    if e.doc.blocks[0].kind is .Head(0) && e.doc.blocks[0].dirty && e.doc.blocks[0].text.trim() != "" { out = writer.posts.set_front(out, "title", writer.posts.quoted(e.doc.blocks[0].text)) }
     out.push(e.body())
     out
 }
@@ -439,7 +544,7 @@ pub fn App.file_text(a: App) -> str {
     let shown = a.ed.body()
     if shown == a.rest_text { return whole(post) }
     match a.show {
-        .Front => "$shown${post.body()}"
+        .Front => "$shown${if shown.ends_with("\n") { "" } else { "\n" }}${post.body()}"
         .Source if a.prefs.frontInSource => shown
         _ => {
             let full = whole(post)
@@ -447,6 +552,20 @@ pub fn App.file_text(a: App) -> str {
             "${full[0..front]}${post.doc.lead}$shown"
         }
     }
+}
+
+/// Why `text` cannot go back into the post, or nothing.
+fn App.wrong_with(a: App, text: str) -> str {
+    let front = writer.doc.parse(text).front
+    if front == "" { return "The front matter must stay between two lines of +++." }
+    if a.show is .Rich { return "" }
+    if writer.posts.front_value(front, "title").trim() == "" { return "The front matter needs a title line." }
+    if a.show is .Front {
+        let shown = a.ed.body()
+        let own = writer.doc.parse(shown).front.len()
+        if own <= shown.len() && shown[own..shown.len()].trim() != "" { return "Nothing may stand below the closing +++ in this view. Move that text into the post." }
+    }
+    ""
 }
 
 /// Puts the markdown or the front matter on the page.
@@ -459,6 +578,8 @@ fn App.enter(mut a: App, show: Show) {
     } else if a.prefs.frontInSource { whole(post) }
     else { let b = post.body(); b[post.doc.lead.len()..b.len()].clone() }
     a.ed = writer.edit.Ed.open(writer.doc.plain(text))
+    a.check_open = false
+    a.slash_at = .None
     a.rest = .Some(move post)
     a.rest_text = move text
     a.rest_scroll = a.scroll
@@ -478,14 +599,12 @@ fn App.back(mut a: App, mut c: ui.Cmds<Msg>) -> bool {
     let same = shown == a.rest_text
     let text = a.file_text()
     let d = writer.doc.parse(text)
-    if !same && d.front == "" { a.say(mut c, "The front matter must stay between two lines of +++."); return false }
+    if !same { let why = a.wrong_with(text); if why != "" { a.complain(why); return false } }
     let .Some(post) = std.mem.replace(mut a.rest, Option<writer.edit.Ed>.None) else { return true }
     if !same {
         let title = writer.posts.front_value(d.front, "title")
-        if title != post.doc.blocks[0].text { let n = post.doc.blocks[0].text.len(); post.put_text(0, 0, n, title) }
-        if !(a.show is .Front) { post.set_body(text[d.front.len()..text.len()]) }
-        post.doc.front = d.front.clone()
-        a.date = writer.posts.front_value(d.front, "date")
+        let body: Option<str> = if a.show is .Front { .None } else { .Some(text[d.front.len()..text.len()].clone()) }
+        post.set_post(d.front, title, body)
     }
     a.ed = move post
     a.show = .Rich
@@ -496,25 +615,30 @@ fn App.back(mut a: App, mut c: ui.Cmds<Msg>) -> bool {
     true
 }
 
-fn App.save(mut a: App, mut c: ui.Cmds<Msg>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, writer.layout.Ruler } {
+fn App.save(mut a: App, mut c: ui.Cmds<Msg>, force: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, writer.layout.Ruler } {
     if a.file == "" { return false }
     let text = a.file_text()
-    if writer.doc.parse(text).front == "" { a.say(mut c, "The front matter must stay between two lines of +++. Nothing was saved."); return false }
-    match writer.posts.save(a.blog, a.file, text, a.base, std.sys.Clock.wall().ns) {
+    let why = a.wrong_with(text)
+    if why != "" { a.complain("Not saved. $why"); return false }
+    if !force && writer.posts.hash_of(text) == a.base { a.status = "No changes to save"; return true }
+    match writer.posts.save(a.blog, a.file, text, a.base, std.sys.Clock.wall().ns, force) {
         .Done { hash } => {
             a.base = hash
             a.seen = 0
+            let now = std.sys.Clock.wall()
+            a.status = "Saved ${writer.posts.iso(now.ns + (std.sys.Clock.zone_offset(now) ?? 0))[11..16]}"
+            if a.toast_bad { a.toast = "" }
             a.list_one()
             a.start(mut c, .State, ["state", a.blog.clone()])
             true
         }
-        .Conflict => { a.say(mut c, "This post changed on disk since you opened it. Nothing was saved."); false }
-        .Failed { why } => { a.say(mut c, why); false }
+        .Conflict => { a.panel = .Conflict; false }
+        .Failed { why } => { a.complain("Not saved. $why."); false }
     }
 }
 
 /// Goes on with what waited for the save question.
-fn App.go_on(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, ui.WindowHost, writer.layout.Ruler, std.sys.Clock } {
+fn App.go_on(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, ui.WindowHost, writer.layout.Ruler, std.sys.Clock } {
     match std.mem.replace(mut a.then, Then.Nothing) {
         .Nothing => {}
         .Open { file } => { a.load(file); a.wake(mut c); c.focus(page_id()) }
@@ -524,7 +648,28 @@ fn App.go_on(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, ui.WindowHost,
 }
 
 /// Does `then` now, or after asking what to do with unsaved changes.
-fn App.leave(mut a: App, mut c: ui.Cmds<Msg>, move then: Then) needs { std.sys.Fs, ui.WindowHost, writer.layout.Ruler, std.sys.Clock } {
+/// What a quit would lose besides unsaved text, or nothing.
+fn App.pending(a: App) -> str {
+    let typed = a.text.trim() != ""
+    match a.panel {
+        .New | .Footnote => if typed { return "The open dialog holds text that is not in a post yet." }
+        .Link => { let old = match a.ed.link() { .Some((_, _, _, href)) => href.clone(), .None => "" }; if typed && a.text != old { return "The open dialog holds an address that is not in the post yet." } }
+        .Rewrite => if typed || a.writing || a.result != "" { return "The rewrite is not in the post yet." }
+        .Markdown => if a.pad.text() != a.ask_md { return "The open markdown is not in the post yet." }
+        _ => {}
+    }
+    if a.pushing { return "The push still runs. It goes on to its end, but you will not see the result." }
+    if a.checking || a.detecting { return "A check still runs. Its answer would be lost." }
+    ""
+}
+
+fn App.quit(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, ui.WindowHost, writer.layout.Ruler, std.sys.Clock } {
+    if a.panel is .Pending { return }
+    a.losing = a.pending()
+    if a.losing != "" { a.was = a.panel; a.panel = .Pending } else { a.leave(mut c, .Quit) }
+}
+
+fn App.leave(mut a: App, mut c: ui.Cmds<Msg>, move then: Then) needs { std.sys.Fs, std.sys.Process, ui.WindowHost, writer.layout.Ruler, std.sys.Clock } {
     a.then = move then
     if a.unsaved { a.panel = .Unsaved } else { a.go_on(mut c) }
 }
@@ -540,16 +685,18 @@ fn App.wake(mut a: App, mut c: ui.Cmds<Msg>) {
     c.after(std.time.Duration { ns: 530_000_000 }, .Blink { turn: a.blink })
 }
 
-fn App.move_to(mut a: App, p: writer.edit.Pos, extend: bool) {
-    a.ed.select(p, extend)
-    a.want_x = .None
-}
-
 /// The suggestion under a place in the text, when the check is open.
 fn App.mark_at(a: App, p: writer.edit.Pos) -> Option<u64> {
     if !a.check_open || !(a.show is .Rich) { return .None }
     for i in 0..a.marks.len() { let m = a.marks[i]; if m.block == p.block && m.from <= p.at && p.at < m.to { return .Some(i) } }
     .None
+}
+
+/// The word at `at`, which never reaches past its table cell.
+fn word_in(b: writer.doc.Block, at: u64) -> (u64, u64) {
+    let (low, high) = writer.edit.cell_at(b, at)
+    let (from, to) = writer.edit.word_at(b.text[low..high], at - low)
+    (from + low, to + low)
 }
 
 fn App.press(mut a: App, mut c: ui.Cmds<Msg>, e: ui.InputEvent, right: bool, clicks: u32) needs { writer.mac.Mac, ui.WindowHost, std.sys.Process } {
@@ -571,26 +718,39 @@ fn App.press(mut a: App, mut c: ui.Cmds<Msg>, e: ui.InputEvent, right: bool, cli
             }
         }
         if a.mark_at(p) is .Some(i) { a.show_mark(i); return }
-        if a.ed.sel.is_empty() { a.ed.select(p, false) }
+        // Outside the selection, the word under the mouse becomes the selection.
+        let (from, to) = (a.ed.sel.first(), a.ed.sel.last())
+        if a.ed.sel.is_empty() || p.before(from) || to.before(p) {
+            let (x, z) = word_in(a.ed.block(p.block), p.at)
+            a.ed.sel = writer.edit.Sel { anchor: writer.edit.Pos { block: p.block, at: x }, head: writer.edit.Pos { block: p.block, at: z } }
+        }
+        a.open_menu()
+        a.px = a.side_w() + e.x
+        a.py = BAR + e.y + 2.0
         return
     }
     if e.mods.cmd && clicks == 1 {
         for m in a.ed.block(p.block).marks {
-            if m.kind is .Link && m.from <= p.at && p.at <= m.to && (m.href.starts_with("http://") || m.href.starts_with("https://")) { a.open_outside([m.href.clone()]); return }
+            if m.kind is .Link && m.from <= p.at && p.at <= m.to && (writer.edit.address(m.href).starts_with("http://") || writer.edit.address(m.href).starts_with("https://")) { a.open_outside([writer.edit.address(m.href)]); return }
         }
     }
-    if clicks >= 3 {
+    if clicks >= 3 && a.ed.block(p.block).kind is .Table {
+        let (from, to) = writer.edit.cell_at(a.ed.block(p.block), p.at)
+        a.drag = .None
+        a.ed.sel = writer.edit.Sel { anchor: writer.edit.Pos { block: p.block, at: from }, head: writer.edit.Pos { block: p.block, at: to } }
+    } else if clicks >= 3 {
         a.drag = .Blocks { block: p.block }
         a.ed.sel = writer.edit.Sel { anchor: writer.edit.Pos { block: p.block, at: 0 }, head: writer.edit.Pos { block: p.block, at: text.len() } }
     } else if clicks == 2 {
-        let (from, to) = writer.edit.word_at(text, p.at)
+        if a.ed.block(p.block).folds() { a.open_markdown(mut c, p.block, p.block + 1); return }
+        let (from, to) = word_in(a.ed.block(p.block), p.at)
         let f = writer.edit.Pos { block: p.block, at: from }
         let t = writer.edit.Pos { block: p.block, at: to }
         a.drag = .Words { from: f, to: t }
         a.ed.sel = writer.edit.Sel { anchor: f, head: t }
     } else {
-        a.drag = .Chars
         a.ed.select(p, e.mods.shift)
+        a.drag = .Chars { from: a.ed.sel.anchor }
         if !e.mods.shift { if a.mark_at(p) is .Some(i) { a.show_mark(i) } }
     }
 }
@@ -619,9 +779,9 @@ fn App.drag_to(mut a: App, e: ui.InputEvent) {
     let p = a.hit_at(e.x, e.y)
     match a.drag {
         .None | .Bar => return
-        .Chars => a.ed.sel.head = p
+        .Chars { from } => a.ed.sel = writer.edit.Sel { anchor: from, head: p }
         .Words { from, to } => {
-            let (x, z) = writer.edit.word_at(a.ed.block(p.block).text, p.at)
+            let (x, z) = word_in(a.ed.block(p.block), p.at)
             if p.before(from) { a.ed.sel = writer.edit.Sel { anchor: to, head: writer.edit.Pos { block: p.block, at: x } } }
             else if to.before(p) { a.ed.sel = writer.edit.Sel { anchor: from, head: writer.edit.Pos { block: p.block, at: z } } }
             else { a.ed.sel = writer.edit.Sel { anchor: from, head: to } }
@@ -635,71 +795,124 @@ fn App.drag_to(mut a: App, e: ui.InputEvent) {
     if e.y < 10.0 || e.y > a.view_h() - 10.0 { a.reveal() }
 }
 
-fn App.vertical(mut a: App, down: bool, extend: bool, by: u64) {
-    let x = a.want_x ?? { let (x, _, _) = a.page.caret(a.ed.sel.head); x }
-    let p = a.ed.sel.head
-    for _ in 0..by { p = a.page.vertical(a.ed.doc, p, x, down) }
-    a.ed.select(p, extend)
-    a.want_x = .Some(x)
-}
-
 // --- The "/" menu ---
 
-pub struct Item { pub name: str, pub note: str, pub icon: str, pub cmd: Cmd }
+pub struct Item { pub name: str, pub note: str, pub icon: str, pub cmd: Cmd, pub words: str }
 
 pub fn slash_items() -> Vec<Item> {
     [
-        Item { name: "Text", note: "Plain paragraph", icon: "paragraphsign", cmd: .Plain }
-        Item { name: "Heading", note: "Section title", icon: "textformat.size.larger", cmd: .H2 }
-        Item { name: "Sub-heading", note: "Smaller title inside a section", icon: "textformat.size.smaller", cmd: .H3 }
-        Item { name: "Bullet list", note: "Points in no order", icon: "list.bullet", cmd: .Bullets }
-        Item { name: "Numbered list", note: "Steps or a ranking", icon: "list.number", cmd: .Numbers }
-        Item { name: "Quote", note: "Someone else's words", icon: "text.quote", cmd: .Quote }
-        Item { name: "Footnote", note: "A note at the end of the post", icon: "textformat.superscript", cmd: .Footnote }
-        Item { name: "Picture", note: "An image from the blog's image server", icon: "photo", cmd: .Picture }
-        Item { name: "Edit markdown", note: "The post's source", icon: "chevron.left.forwardslash.chevron.right", cmd: .Source }
-        Item { name: "Front matter", note: "Title, description, takeaways, FAQ", icon: "doc.text", cmd: .Front }
-        Item { name: "Grammar and flow", note: "Check the post", icon: "text.badge.checkmark", cmd: .Check }
+        Item { name: "Text", note: "Plain paragraph", icon: "paragraphsign", cmd: .Plain, words: "paragraph plain" }
+        Item { name: "Heading", note: "Section heading", icon: "textformat.size.larger", cmd: .H2, words: "h2 section title" }
+        Item { name: "Sub-heading", note: "Smaller heading", icon: "textformat.size.smaller", cmd: .H3, words: "subheading h3" }
+        Item { name: "Bullet list", note: "A list with bullets", icon: "list.bullet", cmd: .Bullets, words: "unordered ul" }
+        Item { name: "Numbered list", note: "A list with numbers", icon: "list.number", cmd: .Numbers, words: "ordered ol" }
+        Item { name: "Quote", note: "A block quote", icon: "text.quote", cmd: .Quote, words: "blockquote citation" }
+        Item { name: "Footnote", note: "A note at the end of the post", icon: "textformat.superscript", cmd: .Footnote, words: "note reference source citation" }
+        Item { name: "Picture", note: "An image from the blog's image server", icon: "photo", cmd: .Picture, words: "image img photo" }
+        Item { name: "Markdown block", note: "Image, chart, shortcode or table", icon: "plus.square", cmd: .Insert, words: "image img figure chart shortcode table readnext insert" }
+        Item { name: "Edit markdown", note: "The markdown of this block", icon: "chevron.left.forwardslash.chevron.right", cmd: .Block, words: "source code raw" }
+        Item { name: "Front matter", note: "Title, description, FAQ", icon: "doc.text", cmd: .Front, words: "title description faq takeaways keywords" }
+        Item { name: "Grammar and flow", note: "Check the post", icon: "text.badge.checkmark", cmd: .Check, words: "check spelling style" }
     ]
 }
 
-/// The menu's lines for what stands behind the "/", or none while the menu is shut.
-pub fn App.slash(a: App) -> Vec<Item> {
+/// What stands behind the "/" that opened the menu, or nothing while the menu is shut.
+pub fn App.typed(a: App) -> Option<str> {
+    let .Some(s) = a.slash_at else { return .None }
     let p = a.ed.sel.head
-    if !(a.show is .Rich) || !(a.panel is .None) || !a.ed.sel.is_empty() { return [] }
+    if !(a.show is .Rich) || !(a.panel is .None) || !a.ed.sel.is_empty() || p.block != s.block || p.at <= s.at || p.at - s.at > 32 { return .None }
+    let t = a.ed.block(p.block).text
+    if p.at > t.len() || t.byte(s.at) != '/' { return .None }
+    let q = t[s.at + 1..p.at].clone()
+    if q.contains("  ") || q.contains("\n") || q.contains("\t") { .None } else { .Some(move q) }
+}
+
+/// The menu's lines: each typed word must start one of an item's words.
+pub fn App.slash(a: App) -> Vec<Item> {
+    let .Some(q) = a.typed() else { return [] }
+    let out: Vec<Item> = []
+    for item in slash_items() {
+        let all = " ${std.text.lower(item.name)} ${item.words}".replace("-", " ")
+        let fits = true
+        for w in std.text.lower(q).split(" ") { if w != "" && !all.contains(" $w") { fits = false } }
+        if fits { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Whether the menu is on screen. A word that fits nothing and ends with a space is text, not a search.
+pub fn App.slash_open(a: App) -> bool { a.typed() is .Some(q) && (!q.ends_with(" ") || a.slash().len() > 0) }
+
+/// Opens the menu when the "/" just typed starts a word.
+fn App.open_slash(mut a: App) {
+    let p = a.ed.sel.head
     let b = a.ed.block(p.block)
-    if !(b.kind is .Para) || !b.text.starts_with("/") || p.at == 0 || p.at != b.text.len() || b.text.len() > 24 || b.rev == a.slash_off { return [] }
-    let typed = std.text.lower(b.text[1..b.text.len()])
-    [i.clone() for i in slash_items() if typed == "" || " ${std.text.lower(i.name)}".replace("-", " ").contains(" $typed")]
+    if !(a.show is .Rich) || b.kind.is_source() || b.kind is .Head(0) || p.at == 0 || b.text.byte(p.at - 1) != '/' { return }
+    let before = if p.at > 1 { b.text.byte(p.at - 2) } else { ' ' }
+    if before == ' ' || before == '\n' || before == '\t' { a.slash_at = .Some(writer.edit.Pos { block: p.block, at: p.at - 1 }); a.pick = 0 }
 }
 
 fn App.slash_pick(mut a: App, mut c: ui.Cmds<Msg>, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler, writer.mac.Mac } {
     let items = a.slash()
     if i >= items.len() { return }
+    let .Some(from) = a.slash_at else { return }
     let p = a.ed.sel.head
-    a.ed.erase(writer.edit.Pos { block: p.block, at: 0 }, p, .Alone)
+    a.slash_at = .None
+    a.ed.erase(from, p, .Alone)
     a.pick = 0
     a.run(mut c, items[i].cmd)
+}
+
+// --- The menu of the right mouse button ---
+
+fn App.open_menu(mut a: App) {
+    let sel = a.ed.sel
+    let rich = a.show is .Rich && sel.head.block > 0
+    let m: Vec<(str, Cmd)> = []
+    if !sel.is_empty() { m.push(("Cut", .Cut)); m.push(("Copy", .Copy)) }
+    m.push(("Paste", .Paste))
+    m.push(("Select all", .All))
+    if rich {
+        if !sel.is_empty() && !a.ed.solid() { m.push(("Link…", .Link)); m.push(("Footnote…", .Footnote)) }
+        m.push(("Rewrite with Claude…", .Rewrite))
+        m.push(("Edit markdown…", .Block))
+        if a.ed.solid() { m.push(("Delete block", .Drop)) }
+    }
+    a.menu = move m
+    a.panel = .Menu
 }
 
 // --- Commands ---
 
 /// The command behind a chord such as Cmd+B; the page and the panels share this table.
 pub fn chord(ch: u32, m: ui.Mods) -> Option<Cmd> {
-    if !m.cmd || m.ctrl || ch >= 128 { return .None }
+    if !m.cmd || ch >= 128 { return .None }
     let c = ch.to_u8()
+    // The Mac's menus send these, for commands that have no keys of their own (mac/writer_mac.m).
+    if m.ctrl { return if m.opt && c == 'p' { .Some(.Pull) } else { .None } }
     if c >= 'A' && c <= 'Z' { c += 32 }
     if m.shift {
-        return match c { 'z' => .Some(.Redo), 'x' => .Some(.Strike), 'g' => .Some(.Check), 'm' => .Some(.Source), _ => .None }
+        return match c {
+            'z' => .Some(.Redo), 'x' => .Some(.Strike), 'g' => .Some(.Check), 'm' => .Some(.Source)
+            '7' => .Some(.Numbers), '8' => .Some(.Bullets)
+            _ => .None
+        }
     }
-    if m.opt { return .None }
+    if m.opt { return match c { '0' => .Some(.Plain), '2' => .Some(.H2), '3' => .Some(.H3), _ => .None } }
     match c {
         'a' => .Some(.All), 'z' => .Some(.Undo), 'b' => .Some(.Bold), 'i' => .Some(.Italic), 'e' => .Some(.Code)
         'c' => .Some(.Copy), 'x' => .Some(.Cut), 'v' => .Some(.Paste), 'k' => .Some(.Link), 'j' => .Some(.Rewrite)
         's' => .Some(.Save), 'n' => .Some(.New), 'f' => .Some(.Find), 'g' => .Some(.Next), ',' => .Some(.Settings)
         '\\' => .Some(.Side), 'q' => .Some(.Quit)
+        '+' | '=' => .Some(.Larger), '-' => .Some(.Smaller), '0' => .Some(.ActualSize)
         _ => .None
     }
+}
+
+/// Like `chord`, but while the search is open the keys of the check go to the match before.
+pub fn App.chord(a: App, ch: u32, m: ui.Mods) -> Option<Cmd> {
+    let cmd = chord(ch, m) ?? return .None
+    .Some(if cmd is .Check && a.panel is .Find { .Back } else { cmd })
 }
 
 fn App.open_outside(a: App, args: Vec<str>) needs { std.sys.Process } {
@@ -713,27 +926,50 @@ fn App.open_outside(a: App, args: Vec<str>) needs { std.sys.Process } {
 fn App.open_panel(mut a: App, mut c: ui.Cmds<Msg>, p: Panel) {
     a.panel = p
     a.text = ""
+    a.set_ask("")
     a.note = ""
     a.bad = false
     if p is .Find | .New | .Link | .Footnote | .Publish | .Rewrite { c.focus(field_id(p)) }
 }
 
+/// Opens the statistics. Their hint shows three times, or until the user has picked a number.
+fn App.open_stats(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    a.open_panel(mut c, .Stats)
+    a.show_tip = a.prefs.hints && a.prefs.told < 3
+    if a.show_tip { a.prefs.told += 1; a.keep() }
+}
+
 fn App.shut(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process } {
+    if a.panel is .Pending { a.panel = a.was; return }
+    // The panel stays until the push has ended.
+    if a.panel is .Publish && a.pushing { return }
     if a.panel is .None {
-        let b = a.ed.sel.head.block
-        if a.slash().len() > 0 { a.slash_off = a.ed.block(b).rev }
+        if a.slash_open() { a.slash_at = .None }
         else { let at = a.ed.sel.head; a.ed.sel = writer.edit.Sel.at(at) }
     }
     if a.panel is .Rewrite { a.stop(.Rewrite); a.writing = false }
     if a.panel is .Find { a.hits = [] }
     a.panel = .None
+    a.then = .Nothing
     a.confirm = false
     a.active = .None
     c.focus(page_id())
 }
 
+fn App.to_clip(mut a: App, text: str) needs { ui.WindowHost } {
+    if a.quiet { a.clip = .Some(text.clone()) } else { let _ = ui.engine.host_clipboard_write(a.host, text) }
+}
+
+fn App.from_clip(a: App) -> Option<str> needs { ui.WindowHost } { if a.quiet { a.clip.clone() } else { ui.engine.host_clipboard_read(a.host) } }
+
+/// What a paste puts into the text: the markdown when it was copied here, else the plain text.
+fn App.pasted(a: App) -> Option<str> needs { ui.WindowHost, writer.mac.Mac } {
+    if !a.quiet { let md = writer.mac.copied(); if md != "" { return .Some(move md) } }
+    a.from_clip()
+}
+
 /// The change to the text that a command makes; false when the command is something else.
-fn App.edit(mut a: App, cmd: Cmd) -> bool needs { ui.WindowHost } {
+fn App.edit(mut a: App, cmd: Cmd) -> bool needs { ui.WindowHost, writer.mac.Mac } {
     let sel = a.ed.sel
     let rich = a.show is .Rich
     match cmd {
@@ -742,10 +978,12 @@ fn App.edit(mut a: App, cmd: Cmd) -> bool needs { ui.WindowHost } {
         .All => a.ed.select_all()
         .Copy | .Cut => {
             if sel.is_empty() { return true }
-            let _ = ui.engine.host_clipboard_write(a.host, a.ed.selected_md())
+            if rich && !a.quiet { let md = a.ed.selected_md(); writer.mac.copy(md, writer.rich.html(md, a.ed.doc.math), writer.rich.plain(md, a.ed.doc.math)) }
+            else { a.to_clip(a.ed.selected_md()) }
             if cmd is .Cut { a.ed.erase(sel.first(), sel.last(), .Alone) }
         }
-        .Paste => { if ui.engine.host_clipboard_read(a.host) is .Some(text) { a.ed.paste(text) } }
+        .Drop => a.ed.backspace(false)
+        .Paste => { if a.pasted() is .Some(text) { a.ed.paste(text) } }
         .Bold => if rich { a.ed.toggle(.Bold) }
         .Italic => if rich { a.ed.toggle(.Italic) }
         .Strike => if rich { a.ed.toggle(.Strike) }
@@ -756,11 +994,6 @@ fn App.edit(mut a: App, cmd: Cmd) -> bool needs { ui.WindowHost } {
         .Bullets => if rich { a.ed.set_kind(.Bullet) }
         .Numbers => if rich { a.ed.set_kind(.Number) }
         .Quote => if rich { a.ed.set_kind(.Quote) }
-        .Picture => if rich {
-            a.ed.insert_source("{{< img src=\"\" alt=\"\" width=\"80%\" >}}", .Image)
-            let at = a.ed.sel.head.block - 1
-            a.ed.sel = writer.edit.Sel.at(writer.edit.Pos { block: at, at: 14 })
-        }
         _ => return false
     }
     a.want_x = .None
@@ -770,33 +1003,45 @@ fn App.edit(mut a: App, cmd: Cmd) -> bool needs { ui.WindowHost } {
 pub fn App.run(mut a: App, mut c: ui.Cmds<Msg>, cmd: Cmd) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler, writer.mac.Mac } {
     if a.edit(cmd) { a.relayout(); a.reveal(); a.wake(mut c); c.focus(page_id()); return }
     match cmd {
-        .Save => { let _ = a.save(mut c) }
+        .Save => { let _ = a.save(mut c, false) }
         .Side => { a.prefs.side = !a.prefs.side; a.keep() }
         .New => a.leave(mut c, .New)
-        .Quit => a.leave(mut c, .Quit)
+        .Quit => a.quit(mut c)
         .Source => { if a.show is .Source { let _ = a.back(mut c) } else if a.back(mut c) { a.enter(.Source) }; c.focus(page_id()) }
         .Front => { if a.show is .Front { let _ = a.back(mut c) } else if a.back(mut c) { a.enter(.Front) }; c.focus(page_id()) }
         .Reveal => a.open_outside(["-R", "${a.blog}/content/posts/${a.file}"])
-        .Stats => { if a.panel is .Stats { a.shut(mut c) } else { a.open_panel(mut c, .Stats) } }
+        .Stats => { if a.panel is .Stats && a.pinned { a.shut(mut c) } else { if !(a.panel is .Stats) { a.open_stats(mut c) }; a.pinned = true } }
         .Settings => a.open_panel(mut c, .Settings)
-        .Find => { let old = if a.panel is .Find { a.text.clone() } else { "" }; a.open_panel(mut c, .Find); a.text = old }
-        .Next | .Back => if a.hits.len() > 0 { a.next_hit(if cmd is .Next { 1 } else { a.hits.len() - 1 }) }
+        .Find => a.open_find(mut c)
+        .Next | .Back => {
+            if !(a.panel is .Find) { a.open_find(mut c) }
+            else if a.hits.len() > 0 { a.next_hit(if cmd is .Next { 1 } else { a.hits.len() - 1 }) }
+        }
+        .Larger => a.zoom(1)
+        .Smaller => a.zoom(-1)
+        .ActualSize => a.zoom(0)
         .Pull => { a.say(mut c, "Pulling from Forgejo…"); a.start(mut c, .Pull, ["pull", a.blog.clone()]) }
-        .Check => { a.check_open = !a.check_open; a.panel = .None; a.seen = 0; c.focus(page_id()) }
+        .Check => {
+            // The check works on the post itself, so the markdown view closes.
+            if !a.check_open && !a.back(mut c) { return }
+            a.check_open = !a.check_open
+            a.panel = .None
+            a.seen = 0
+            c.focus(page_id())
+        }
         .Preview => { if a.panel is .Preview { a.shut(mut c) } else { a.open_panel(mut c, .Preview) } }
         .Publish => {
             if a.panel is .Publish { a.shut(mut c); return }
             a.open_panel(mut c, .Publish)
             a.confirm = false
-            a.git = .None
+            a.tick_all = true
             a.start(mut c, .State, ["state", a.blog.clone()])
         }
         .Link => {
             if !(a.show is .Rich) { return }
             let old = a.ed.link()
-            if a.ed.sel.is_empty() && old is .None { a.say(mut c, "Select the words to link first."); return }
             a.open_panel(mut c, .Link)
-            if old is .Some((_, _, _, href)) { a.text = href.clone() }
+            if old is .Some((_, _, _, href)) { a.text = if href.starts_with("<") && href.ends_with(">") { writer.edit.address(href) } else { href.clone() } }
         }
         .Footnote => {
             if !(a.show is .Rich) { return }
@@ -804,8 +1049,60 @@ pub fn App.run(mut a: App, mut c: ui.Cmds<Msg>, cmd: Cmd) needs { std.sys.Fs, st
             a.pick = a.ed.free_note()
         }
         .Rewrite => a.open_rewrite(mut c)
+        .Picture => if a.show is .Rich {
+            let at = a.ed.sel.last().block
+            a.open_markdown(mut c, at, at)
+            a.fill_pad(mut c, "{{< img src=\"\" alt=\"\" width=\"80%\" >}}")
+            a.pad.ed.sel = writer.edit.Sel.at(writer.edit.Pos { block: 0, at: 14 })
+        }
+        .Insert => if a.show is .Rich { let at = a.ed.sel.last().block; a.open_markdown(mut c, at, at) }
+        .Block => {
+            if !(a.show is .Rich) { return }
+            let lo = a.ed.sel.first().block
+            let hi = a.ed.sel.last().block + 1
+            if lo == 0 { lo = 1 }
+            if hi > lo { a.open_markdown(mut c, lo, hi) }
+        }
         _ => {}
     }
+}
+
+/// Opens the search with the selected words, or with the last ones.
+fn App.open_find(mut a: App, mut c: ui.Cmds<Msg>) {
+    let sel = a.ed.sel
+    let what = if a.panel is .Find { a.text.clone() } else { a.sought.clone() }
+    if !sel.is_empty() && sel.anchor.block == sel.head.block && sel.last().at - sel.first().at <= 200 {
+        let t = a.ed.block(sel.head.block).text[sel.first().at..sel.last().at].clone()
+        if t.trim() != "" && !t.contains("\n") && !t.contains("\t") { what = move t }
+    }
+    a.open_panel(mut c, .Find)
+    a.look_for(what)
+}
+
+/// Finds `what` and goes to the first match behind the caret.
+fn App.look_for(mut a: App, what: str) {
+    a.text = what.clone()
+    a.sought = what.clone()
+    a.hits = a.ed.find(what)
+    let at = a.ed.sel.first()
+    a.hit = 0
+    for k in 0..a.hits.len() {
+        let start = writer.edit.Pos { block: a.hits[k].0, at: a.hits[k].1 }
+        if start.before(at) { a.hit = k + 1 }
+    }
+    if a.hits.len() > 0 { a.hit = a.hit % a.hits.len(); a.next_hit(0) }
+}
+
+pub const ZOOMS: [u64; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+
+/// Makes everything one step larger or smaller, or its own size again with 0.
+fn App.zoom(mut a: App, by: i64) needs { std.sys.Fs, ui.WindowHost } {
+    let k: u64 = 5
+    for i in 0..ZOOMS.len() { if ZOOMS[i] <= a.prefs.zoom { k = i } }
+    if by == 0 { k = 5 } else if by > 0 && k + 1 < ZOOMS.len() { k += 1 } else if by < 0 && k > 0 { k -= 1 }
+    a.prefs.zoom = ZOOMS[k]
+    a.keep()
+    let _ = ui.WindowHost.set_ui_scale(a.host, a.prefs.zoom * 10)
 }
 
 fn App.next_hit(mut a: App, by: u64) {
@@ -817,13 +1114,14 @@ fn App.next_hit(mut a: App, by: u64) {
 
 /// A key pressed on the page. Returns whether it meant anything.
 fn App.key(mut a: App, mut c: ui.Cmds<Msg>, key: ui.KeyIn, m: ui.Mods) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler, writer.mac.Mac } {
-    if a.panel is .Spell | .Issue | .Stats { a.panel = .None }
+    if a.panel is .Spell | .Issue | .Stats | .Menu { a.panel = .None }
     if !(a.panel is .None | .Find) {
         // The panel has the keyboard, even though the page kept the focus.
         if key is .Enter { a.go(mut c) }
         return false
     }
     let items = a.slash().len()
+    if items == 0 && key is .Enter { a.slash_at = .None }
     if items > 0 {
         match key {
             .Up => { a.pick = (a.pick + items - 1) % items; return true }
@@ -832,34 +1130,9 @@ fn App.key(mut a: App, mut c: ui.Cmds<Msg>, key: ui.KeyIn, m: ui.Mods) -> bool n
             _ => {}
         }
     }
-    let at = a.ed.sel.head
-    let sel = a.ed.sel
-    match key {
-        .Left => {
-            if m.cmd { a.move_to(a.page.line_edge(a.ed.doc, at, false), m.shift) }
-            else if !sel.is_empty() && !m.shift && !m.opt { a.move_to(sel.first(), false) }
-            else { a.move_to(a.ed.left(at, m.opt), m.shift) }
-        }
-        .Right => {
-            if m.cmd { a.move_to(a.page.line_edge(a.ed.doc, at, true), m.shift) }
-            else if !sel.is_empty() && !m.shift && !m.opt { a.move_to(sel.last(), false) }
-            else { a.move_to(a.ed.right(at, m.opt), m.shift) }
-        }
-        .Up => if m.cmd { a.move_to(writer.edit.Pos {}, m.shift) } else { a.vertical(false, m.shift, 1) }
-        .Down => if m.cmd { a.move_to(a.ed.end(), m.shift) } else { a.vertical(true, m.shift, 1) }
-        .Home => a.move_to(a.page.line_edge(a.ed.doc, at, false), m.shift)
-        .End => a.move_to(a.page.line_edge(a.ed.doc, at, true), m.shift)
-        .PageUp => a.vertical(false, m.shift, 18)
-        .PageDown => a.vertical(true, m.shift, 18)
-        .Enter => if m.cmd { return false } else if m.shift { a.ed.break_line() } else { a.ed.enter() }
-        .Backspace => if m.cmd && sel.is_empty() { a.ed.erase(a.page.line_edge(a.ed.doc, at, false), at, .Alone) } else { a.ed.backspace(m.opt) }
-        .Delete => a.ed.delete(m.opt)
-        .Tab => { if a.show is .Rich { return false }; a.ed.type_text("  ") }
-        .Space => if m.cmd || m.ctrl { return false } else { a.ed.type_space() }
-        .Char { ch } => { let cmd = chord(ch, m) ?? return false; a.run(mut c, cmd) }
-        _ => return false
-    }
-    true
+    if key is .Char { ch } && !(m.ctrl && !m.cmd) { let cmd = a.chord(ch, m) ?? return false; a.run(mut c, cmd); return true }
+    if key is .Tab { if a.show is .Rich { return a.ed.next_cell(m.shift) }; a.ed.type_text("  "); a.want_x = .None; return true }
+    press_key(mut a.ed, a.page, mut a.want_x, key, m)
 }
 
 // --- Messages ---
@@ -869,7 +1142,9 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
     match move msg {
         .Start { file, quiet } => {
             a.quiet = quiet
-            a.dark = writer.mac.Mac.dark() == 1
+            a.dark = a.night || writer.mac.Mac.dark() == 1
+            if !quiet { writer.mac.Mac.menus(a.host) }
+            if a.prefs.zoom != 100 { let _ = ui.WindowHost.set_ui_scale(a.host, a.prefs.zoom * 10) }
             a.list()
             let first = if file != "" { file.clone() } else if a.posts.len() > 0 { a.posts[0].file.clone() } else { "" }
             if first != "" { a.load(first) }
@@ -881,20 +1156,48 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             let wide = info.w != a.w
             a.w = info.w
             a.h = info.h
-            if info.focused { a.dark = writer.mac.Mac.dark() == 1; a.look_again(mut c) }
+            if info.focused { a.dark = a.night || writer.mac.Mac.dark() == 1; a.look_again(mut c) }
             if wide { a.panel = if a.panel is .Spell | .Issue { .None } else { a.panel } }
         }
         .Pictures => { a.start_pictures(mut c); a.pics_due = false }
         .Blink { turn } => {
             if turn != a.blink { return }
             a.caret_on = !a.caret_on
-            a.dark = writer.mac.Mac.dark() == 1
+            a.dark = a.night || writer.mac.Mac.dark() == 1
             a.spell_visible()
-            if a.focused { c.after(std.time.Duration { ns: 530_000_000 }, .Blink { turn }) } else { a.caret_on = true }
+            if a.focused || a.pad.focused || a.ask.focused { c.after(std.time.Duration { ns: 530_000_000 }, .Blink { turn }) } else { a.caret_on = true }
             return
         }
         .Tick => { a.tick(mut c) }
         .Hush { turn } => { if turn == a.toast_turn { a.toast = "" }; return }
+        .Near { on } => {
+            if on == a.near { return }
+            a.near = on
+            a.near_turn += 1
+            if on && a.panel is .None { c.after(std.time.Duration { ns: 350_000_000 }, .Peek { turn: a.near_turn, open: true }) }
+            if !on && a.panel is .Stats && !a.pinned { c.after(std.time.Duration { ns: 200_000_000 }, .Peek { turn: a.near_turn, open: false }) }
+            return
+        }
+        .Peek { turn, open } => {
+            if turn != a.near_turn { return }
+            if open && a.panel is .None { a.open_stats(mut c); a.pinned = false }
+            else if !open && a.panel is .Stats && !a.pinned { a.panel = .None }
+        }
+        .Over { i, y } => {
+            if i == a.over { a.over_y = y; return }
+            a.over = i
+            a.over_y = y
+            a.over_on = false
+            a.over_turn += 1
+            if !(i is .None) { c.after(std.time.Duration { ns: 500_000_000 }, .Tip { turn: a.over_turn }) }
+            return
+        }
+        .Tip { turn } => { if turn == a.over_turn { a.over_on = true }; return }
+        .Again => {
+            let busy = false
+            for j in a.jobs { if j.kind is .Preview { busy = true } }
+            if a.starting && a.again && !busy { a.run_hugo(mut c) }
+        }
         .Page { e } => match e.kind {
             .Focus => { a.focused = true; a.wake(mut c) }
             .Blur => { a.focused = false; a.composing = "" }
@@ -911,11 +1214,13 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             .Leave => { a.cursor = false; let _ = ui.WindowHost.set_cursor(a.host, ui.PointerCursor.Default.raw()); return }
             .Up { .. } | .Cancel => a.drag = .None
             .Wheel { dy, .. } => { a.scroll += dy; if a.panel is .Spell | .Issue { a.panel = .None } }
-            .Text { text } => { a.composing = ""; a.ed.type_text(text); if a.show is .Rich { let _ = a.ed.close_marker() }; a.want_x = .None; a.pick = 0; a.wake(mut c); show = true }
+            .Text { text } => { a.composing = ""; a.ed.type_text(text); if text == "/" { a.open_slash() }; if a.show is .Rich { let _ = a.ed.close_marker() }; a.want_x = .None; a.pick = 0; a.wake(mut c); show = true }
             .Composing { text, .. } => { a.composing = text.clone(); show = true }
             .Key { key, .. } => { if a.key(mut c, key, e.mods) { a.wake(mut c); show = true } }
             _ => return
         }
+        .Ask { e } => a.ask_input(mut c, e)
+        .Pad { e } => { if a.pad_open() && a.pad_input(mut c, e) { a.settle_pad(); a.pad.reveal() } }
         .Open { file } => { if file != a.file || a.unsaved { a.leave(mut c, .Open { file }) } }
         .Fold { year } => {
             if a.closed.contains(year) { a.closed = [y.clone() for y in a.closed if y != year] } else { a.closed.push(year.clone()) }
@@ -923,18 +1228,9 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         }
         .Do { cmd } => a.run(mut c, cmd)
         .Field { text } => {
-            a.text = move text
-            if a.panel is .Find {
-                a.hits = a.ed.find(a.text)
-                // Start from the caret, not from the top.
-                let at = a.ed.sel.first()
-                a.hit = 0
-                for k in 0..a.hits.len() {
-                    let start = writer.edit.Pos { block: a.hits[k].0, at: a.hits[k].1 }
-                    if start.before(at) { a.hit = k + 1 }
-                }
-                if a.hits.len() > 0 { a.hit = a.hit % a.hits.len(); a.next_hit(0) }
-            }
+            if a.panel is .Find { a.look_for(text) }
+            else if a.panel is .Publish && text.len() > 200 { a.text = text[0..text.floor_char_boundary(200)].clone() }
+            else { a.text = move text }
         }
         .Go => a.go(mut c)
         .Pick { i } => a.picked(mut c, i)
@@ -942,53 +1238,76 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         .Set { what, i } => a.set(what, i)
         .Turn { what } => {
             match what {
-                .FrontInSource => a.prefs.frontInSource = !a.prefs.frontInSource
-                .Hints => a.prefs.hints = !a.prefs.hints
+                .FrontInSource => {
+                    // An open markdown view goes back into the post first and opens again the other way.
+                    let open = a.show is .Source
+                    if open && !a.back(mut c) { return }
+                    a.prefs.frontInSource = !a.prefs.frontInSource
+                    if open { a.enter(.Source) }
+                }
+                .Hints => { a.prefs.hints = !a.prefs.hints; if a.prefs.hints { a.prefs.told = 0 } }
                 .Drafts => a.prefs.drafts = !a.prefs.drafts
                 .Future => a.prefs.future = !a.prefs.future
                 .Goals => a.goals_open = !a.goals_open
             }
             a.keep()
             // A running preview starts again with the new switches.
-            if what is .Drafts | .Future && a.url != "" { a.preview(mut c) }
+            if what is .Drafts | .Future && a.url != "" { a.preview(mut c, true) }
         }
         .Issue { i, act } => { if i < a.marks.len() { a.issue(mut c, i, act) } }
         .RunCheck { edited } => a.run_check(mut c, edited)
-        .AcceptAll => a.accept_all()
+        .AcceptAll => a.accept_all(mut c)
         .Detect => a.run_detect(mut c)
         .Goto { block } => if block < a.ed.doc.blocks.len() { a.reveal_at(writer.edit.Pos { block, at: 0 }, 120.0) }
-        .Close => a.leave(mut c, .Quit)
+        .ByHand => a.turn_by_hand(mut c)
+        .KeyIn { which } => a.key_in(mut c, which)
+        .KeyOut { which } => a.key_out(mut c, which)
+        .Close => a.quit(mut c)
     }
     a.settle(mut c)
+    a.settle_pad()
     if show { a.reveal() }
     a.tell_caret()
 }
 
+/// The markdown and front matter views show their text in colours.
+fn fresh_colours(a: App) -> bool { !(a.show is .Rich) && a.seen != a.ed.rev }
+
 /// Works out again what depends on the text, only when the text changed.
 fn App.settle(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
+    a.ed.snap()
+    if !(a.slash_at is .None) && a.panel is .None && !a.slash_open() { a.slash_at = .None }
+    if fresh_colours(a) { a.ed.recolour() }
     let fresh = a.seen != a.ed.rev
     if fresh {
         a.seen = a.ed.rev
         a.unsaved = a.file != "" && writer.posts.hash_of(a.file_text()) != a.base
+        if a.unsaved { a.status = "" }
         if a.show is .Rich {
+            a.date = writer.posts.front_value(a.ed.doc.front, "date")
+            a.draft = writer.posts.front_value(a.ed.doc.front, "draft") == "true"
+            a.unlisted = writer.posts.front_value(a.ed.doc.front, "unlisted") == "true"
             a.stats = writer.stats.measure(writer.stats.texts(a.ed.doc, writer.edit.Pos {}, a.ed.end()))
             a.place_marks()
-        }
+        } else if a.show is .Source { a.stats = writer.stats.of_markdown(a.ed.body()) }
         a.want_pictures()
         if a.panel is .Find { a.hits = a.ed.find(a.text) }
     }
     if fresh || a.part_of != a.ed.sel {
         a.part_of = a.ed.sel
-        a.part = if a.ed.sel.is_empty() || !(a.show is .Rich) { .None } else { .Some(writer.stats.measure(writer.stats.texts(a.ed.doc, a.ed.sel.first(), a.ed.sel.last()))) }
+        a.part = if a.ed.sel.is_empty() || a.show is .Front || a.ed.solid() { .None }
+            else if a.show is .Source { .Some(writer.stats.of_markdown(a.ed.selected_md())) }
+            else { .Some(writer.stats.measure(writer.stats.texts(a.ed.doc, a.ed.sel.first(), a.ed.sel.last()))) }
     }
+    a.lay_cards()
     a.relayout()
     // The text is drawn first; starting the helpers that read pictures takes longer than the text.
     if !a.pics_due && a.loading() < 3 && a.next_picture() is .Some(_) { a.pics_due = true; c.after(std.time.Duration { ns: 16_000_000 }, .Pictures) }
 }
 
 /// Reads the post again when another program changed it and nothing here is unsaved.
-fn App.look_again(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, ui.WindowHost, writer.layout.Ruler } {
-    if a.file == "" || a.unsaved || !(a.show is .Rich) { return }
+fn App.look_again(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
+    if a.file == "" || a.unsaved || !(a.show is .Rich) || !(a.panel is .None) { return }
     let text = writer.posts.read(a.blog, a.file) ?? return
     if writer.posts.hash_of(text) == a.base { return }
     let file = a.file.clone()
@@ -998,12 +1317,31 @@ fn App.look_again(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, ui.Window
     a.say(mut c, "The post changed on disk, so it was read again.")
 }
 
+/// Whether the blog shows this picture without a frame.
+pub fn App.unframed(a: App, b: writer.doc.Block) -> bool {
+    writer.doc.arg_of(b.text, "unframed") == "true" || !((a.looks.get(writer.doc.arg_of(b.text, "src")) ?? std.json.Value.Null) is .Null)
+}
+
+/// The window's title: the post's.
+pub fn App.window_title(a: App) -> str {
+    let e = if a.rest is .Some(post) { post } else { a.ed }
+    if a.file == "" || e.doc.blocks.len() == 0 || !(e.doc.blocks[0].kind is .Head(0)) || e.doc.blocks[0].text.trim() == "" { return "Writer" }
+    e.doc.blocks[0].text.clone()
+}
+
 /// Tells macOS where the caret is. Without this it sends no accents, no Option characters such as
 /// [ on a Swiss keyboard, and puts the window for Chinese or Japanese input in the wrong place.
 fn App.tell_caret(a: App) needs { ui.WindowHost } {
-    if !a.focused { return }
-    let (x, y, h) = a.page.caret(a.ed.sel.head)
-    let at = ui.Rect.new(a.side_w() + a.left() + x, BAR + TOP + y - a.scroll, 1.5, h)
+    let asks = a.asks() && a.ask.focused
+    if !a.focused && !asks && !(a.pad_open() && a.pad.focused) { return }
+    let at = if a.focused {
+        let (x, y, h) = a.page.caret(a.ed.sel.head)
+        ui.Rect.new(a.side_w() + a.left() + x, BAR + TOP + y - a.scroll, 1.5, h)
+    } else {
+        let p = if asks { a.ask } else { a.pad }
+        let (x, y, h) = p.page.caret(p.ed.sel.head)
+        ui.Rect.new(p.x + EDGE + x, p.y + EDGE + y - p.scroll, 1.5, h)
+    }
     let one: [ui.ImeCursor; 1] = [ui.ImeCursor.at(at, 0, 0)]
     let _ = ui.WindowHost.set_ime_cursor(a.host, one)
 }
@@ -1015,6 +1353,7 @@ pub fn App.recall(mut a: App) needs { std.sys.Fs } {
     a.settings = std.json.decode<writer.claude.Settings>(std.sys.Fs.read_text("${a.config}/settings.json") ?? "{}") ?? writer.claude.Settings {}
     a.dictionary = std.json.decode<Vec<str>>(std.sys.Fs.read_text("${a.config}/dictionary.json") ?? "[]") ?? []
     a.sizes = writer.claude.json(std.sys.Fs.read_text("${a.blog}/data/image-dimensions.json") ?? "{}")
+    a.looks = writer.claude.json(std.sys.Fs.read_text("${a.blog}/data/image-presentation.json") ?? "{}")
 }
 
 fn App.write_config(a: App, name: str, text: str) needs { std.sys.Fs } {
@@ -1031,6 +1370,9 @@ pub const COUNTS: [str; 4] = ["words", "characters", "paragraphs", "reading"]
 
 fn App.set(mut a: App, what: Choice, i: u64) needs { std.sys.Fs } {
     let models = writer.claude.models()
+    // The other Writer may have changed the shared settings since this one read them.
+    let of_claude = what is .Model | .Effort | .CheckModel | .CheckEffort
+    if of_claude { a.settings = std.json.decode<writer.claude.Settings>(std.sys.Fs.read_text("${a.config}/settings.json") ?? "{}") ?? a.settings.clone() }
     match what {
         .Model => a.settings.model = models[i].id.clone()
         .Effort => a.settings.effort = writer.claude.EFFORTS[i].clone()
@@ -1041,5 +1383,5 @@ fn App.set(mut a: App, what: Choice, i: u64) needs { std.sys.Fs } {
         .Intent => a.prefs.intent = INTENTS[i].clone()
         .Filter => { a.filter = if i == 0 || a.filter == CATEGORIES[i - 1].0 { "" } else { CATEGORIES[i - 1].0.clone() }; return }
     }
-    if what is .Model | .Effort | .CheckModel | .CheckEffort { a.write_config("settings.json", std.json.encode(a.settings)) } else { a.keep() }
+    if of_claude { a.write_config("settings.json", std.json.encode(a.settings)) } else { a.keep() }
 }

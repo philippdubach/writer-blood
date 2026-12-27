@@ -82,6 +82,8 @@ build wrapper do not ship in the app bundle.
     Enforced: `publish.blood` `publish`.
   - I3 The upstream branch name is validated before a push ref is built.
     Enforced: `publish.blood` `safe_branch`.
+  - I4 A push needs a second click. The question names the posts, the message
+    and the branch, and it expires after five minutes. Enforced: `work.blood`.
 - sinks: `std.sys.Process` git calls, `git add`, `git commit`, `git push`.
 
 ### S3 API keys and network calls
@@ -94,7 +96,15 @@ build wrapper do not ship in the app bundle.
     process list. Enforced: `worker.blood` `curl`.
   - I2 Curl is restricted to HTTPS and TLS 1.2 or later. Enforced:
     `worker.blood` `curl`.
-- sinks: `curl` calls to Anthropic, Pangram, and the static CDN.
+  - I3 A key from the clipboard goes to the job, to `curl` and to `security`
+    only through standard input. `good_key` allows only letters, digits and a
+    few signs, so a key cannot add a command or a header. Enforced:
+    `worker.blood` `set_key`.
+  - I4 The Keychain comes before the environment. `WRITER_KEYCHAIN` changes the
+    first part of the entry names, so that tests do not touch the real keys.
+    Enforced: `worker.blood` `place_of`.
+- sinks: `curl` calls to Anthropic, Pangram, and the static CDN; `security`
+  writes and deletes the two Keychain entries of the app.
 
 ### S4 Rendering and images
 - paths: `layout.blood`, `view.blood`, `mac/**`
@@ -103,6 +113,10 @@ build wrapper do not ship in the app bundle.
 - invariants:
   - I1 Picture names are checked for `..`, leading `/`, and spaces before use.
     Enforced: `worker.blood` `picture`.
+  - I2 Copied text goes to the clipboard as HTML with escaped text, as plain
+    text and as Markdown under a type of this app. Paste reads the Markdown
+    only while no other app has changed the clipboard. Enforced:
+    `rich.blood`, `mac/writer_mac.m`.
 - sinks: image decoding, window drawing, `open` on preview URLs.
 
 ### S5 Jobs and temp files
@@ -124,4 +138,6 @@ build wrapper do not ship in the app bundle.
   Enforced: `worker.blood` `claude`, `worker.blood` `pangram`.
 
 Deployment facts were taken from the code. The security audit on 2026-12-25
-checked every surface above. No owner has reviewed this file yet.
+checked every surface above. The key buttons, the copied HTML and the changes to
+the publish question are newer than that audit. No owner has reviewed this file
+yet.

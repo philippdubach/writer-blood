@@ -3,6 +3,8 @@ namespace writer.posts
 test "dates and slugs" {
     assert iso(1_798_204_455_123_000_000) == "2026-12-25T13:14:15.123Z"
     assert slugify("Zürich: what's next?  (Part 2)") == "zurich-what-s-next-part-2"
+    assert slugify("Šárka Ćosić și Győr") == "sarka-cosic-si-gyor"
+    assert one_space("  A   new\n post ") == "A new post"
 }
 
 test "front matter is read and changed in place" {

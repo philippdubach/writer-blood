@@ -1,0 +1,292 @@
+/// A text field of many lines for the panels: the markdown of a block, or a rewrite before it goes
+/// into the post. The page's own editor does the work, on a document of plain lines.
+namespace writer.app
+
+pub struct Pad {
+    pub ed: writer.edit.Ed = writer.edit.Ed {}
+    pub page: writer.layout.Page = writer.layout.Page {}
+    pub scroll: f32 = 0.0
+    pub want_x: Option<f32> = .None
+    pub dragging: bool = false
+    pub focused: bool = false
+    /// Its size and its corner in the window.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// Room between the pad's edge and its text.
+pub const EDGE: f32 = 10.0
+
+pub fn pad_id() -> ui.Id { ui.key("root").child("float").child("across").child("panel").child("pad") }
+
+pub fn Pad.text(p: Pad) -> str { p.ed.body() }
+
+fn Pad.max_scroll(p: Pad) -> f32 { std.f32.max(0.0, p.page.h + 2.0 * EDGE - p.h) }
+
+/// Puts `text` into the pad, with the caret at the start.
+fn App.fill_pad(mut a: App, mut c: ui.Cmds<Msg>, text: str) {
+    a.pad = Pad { ed: writer.edit.Ed.open(writer.doc.plain(text)) }
+    c.focus(pad_id())
+}
+
+/// Whether the open panel has the field of several lines.
+fn App.asks(a: App) -> bool { a.panel is .Rewrite | .Footnote }
+
+/// Puts `text` into that field, with the caret at its end.
+fn App.set_ask(mut a: App, text: str) {
+    let focused = a.ask.focused
+    a.ask = Pad { ed: writer.edit.Ed.open(writer.doc.plain(text)), focused }
+    a.ask.ed.sel = writer.edit.Sel.at(a.ask.ed.end())
+    a.text = text.clone()
+}
+
+/// The field works as the pad does, so it takes the pad's place for a moment.
+fn App.ask_input(mut a: App, mut c: ui.Cmds<Msg>, e: ui.InputEvent) needs { ui.WindowHost, writer.mac.Mac, writer.layout.Ruler } {
+    if !a.asks() { return }
+    let other = std.mem.replace(mut a.pad, Pad {})
+    a.pad = std.mem.replace(mut a.ask, Pad {})
+    let show = a.pad_input(mut c, e)
+    a.ask = std.mem.replace(mut a.pad, move other)
+    a.text = a.ask.text()
+    if show { a.settle_pad(); a.ask.reveal() }
+}
+
+fn App.pad_open(a: App) -> bool { a.panel is .Markdown || (a.panel is .Rewrite && a.by_hand) }
+
+/// Lays the pad out again after a change; the panel grows with the text up to half the window.
+fn App.settle_pad(mut a: App) needs { writer.layout.Ruler } {
+    if a.asks() {
+        for b in mut a.ask.ed.doc.blocks { if b.pre != "text" { b.pre = "text"; b.rev += 1_000_000 } }
+        let low: f32 = if a.panel is .Rewrite { 60.0 } else { 80.0 }
+        a.ask.fit(if a.panel is .Rewrite { DIFF_W } else { ASK_W - 36.0 }, low, 140.0)
+    }
+    if a.pad_open() { a.pad.fit(if a.panel is .Rewrite { DIFF_W } else { MARKDOWN_W - 40.0 }, 118.0, std.f32.max(118.0, a.h * 0.45)) }
+}
+
+/// Lays the lines out in a field `w` wide, which is between `low` and `high` tall.
+fn Pad.fit(mut p: Pad, w: f32, low: f32, high: f32) needs { writer.layout.Ruler } {
+    p.w = w
+    p.page.update(p.ed.doc, w - 2.0 * EDGE) { _ => .None }
+    p.h = std.f32.max(low, std.f32.min(high, p.page.h + 2.0 * EDGE))
+    p.scroll = std.f32.max(0.0, std.f32.min(p.scroll, p.max_scroll()))
+}
+
+fn Pad.reveal(mut p: Pad) {
+    let (_, y, h) = p.page.caret(p.ed.sel.head)
+    if y < p.scroll { p.scroll = y }
+    if y + h + 2.0 * EDGE > p.scroll + p.h { p.scroll = y + h + 2.0 * EDGE - p.h }
+}
+
+fn Pad.hit(p: Pad, e: ui.InputEvent) -> writer.edit.Pos { p.page.hit(p.ed.doc, e.x - EDGE, e.y + p.scroll - EDGE) }
+
+/// The mouse and the keys on the pad. True when the caret must be on screen afterwards.
+fn App.pad_input(mut a: App, mut c: ui.Cmds<Msg>, e: ui.InputEvent) -> bool needs { ui.WindowHost, writer.mac.Mac } {
+    a.pad.x = e.rect.x
+    a.pad.y = e.rect.y
+    match e.kind {
+        .Focus => { a.pad.focused = true; a.wake(mut c) }
+        .Blur => { a.pad.focused = false; a.composing = "" }
+        .Down { clicks, .. } => {
+            let p = a.pad.hit(e)
+            a.pad.ed.settle()
+            a.pad.want_x = .None
+            a.pad.dragging = true
+            let text = a.pad.ed.block(p.block).text.clone()
+            if clicks >= 2 {
+                let (from, to) = if clicks == 2 { writer.edit.word_at(text, p.at) } else { (0u64, text.len()) }
+                a.pad.ed.sel = writer.edit.Sel { anchor: writer.edit.Pos { block: p.block, at: from }, head: writer.edit.Pos { block: p.block, at: to } }
+                a.pad.dragging = false
+            } else { a.pad.ed.select(p, e.mods.shift) }
+            a.wake(mut c)
+        }
+        .Move => { if a.pad.dragging { a.pad.ed.sel.head = a.pad.hit(e); return true } }
+        .Up { .. } | .Cancel => a.pad.dragging = false
+        .Wheel { dy, .. } => a.pad.scroll += dy
+        .Text { text } => { a.composing = ""; a.pad.ed.type_text(text); a.pad.want_x = .None; a.wake(mut c); return true }
+        .Composing { text, .. } => { a.composing = text.clone(); return true }
+        .Key { key, .. } => {
+            a.wake(mut c)
+            if key is .Char { ch } && !(e.mods.ctrl && !e.mods.cmd) {
+                let cmd = chord(ch, e.mods) ?? return false
+                let sel = a.pad.ed.sel
+                match cmd {
+                    .Undo => { let _ = a.pad.ed.undo_step() }
+                    .Redo => { let _ = a.pad.ed.redo_step() }
+                    .All => a.pad.ed.select_all()
+                    .Copy | .Cut => {
+                        if sel.is_empty() { return false }
+                        a.to_clip(a.pad.ed.selected_md())
+                        if cmd is .Cut { a.pad.ed.erase(sel.first(), sel.last(), .Alone) }
+                    }
+                    .Paste => { if a.pasted() is .Some(text) { a.pad.ed.paste(text) } }
+                    _ => return false
+                }
+                a.pad.want_x = .None
+                return true
+            }
+            if key is .Tab { a.pad.ed.type_text("  "); return true }
+            return press_key(mut a.pad.ed, a.pad.page, mut a.pad.want_x, key, e.mods)
+        }
+        _ => {}
+    }
+    false
+}
+
+/// A key that moves the caret or changes the text, on the page or in a pad. False for any other key.
+fn press_key(mut ed: writer.edit.Ed, p: writer.layout.Page, mut want: Option<f32>, key: ui.KeyIn, m: ui.Mods) -> bool {
+    let at = ed.sel.head
+    let sel = ed.sel
+    let up_or_down: Option<(bool, u64)> = match key {
+        .Up => if m.cmd { .None } else { .Some((false, 1)) }
+        .Down => if m.cmd { .None } else { .Some((true, 1)) }
+        .PageUp => .Some((false, 18))
+        .PageDown => .Some((true, 18))
+        _ => .None
+    }
+    if up_or_down is .Some((down, by)) {
+        let x = want ?? { let (x, _, _) = p.caret(at); x }
+        let to = at
+        for _ in 0..by { to = p.vertical(ed.doc, to, x, down) }
+        ed.select(to, m.shift)
+        want = .Some(x)
+        return true
+    }
+    // The keys that every Mac text field knows, from the days of Emacs.
+    if key is .Char { ch } && m.ctrl && !m.cmd && !m.opt && ch < 128 {
+        let b = ed.block(at.block)
+        let (low, high) = writer.edit.cell_at(b, at.at)
+        let c = ch.to_u8()
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        match c {
+            'a' => ed.select(writer.edit.Pos { block: at.block, at: low }, m.shift)
+            'e' => ed.select(writer.edit.Pos { block: at.block, at: high }, m.shift)
+            'b' => return press_key(mut ed, p, mut want, .Left, ui.Mods { shift: m.shift })
+            'f' => return press_key(mut ed, p, mut want, .Right, ui.Mods { shift: m.shift })
+            'p' => return press_key(mut ed, p, mut want, .Up, ui.Mods { shift: m.shift })
+            'n' => return press_key(mut ed, p, mut want, .Down, ui.Mods { shift: m.shift })
+            'd' => ed.delete(false)
+            'h' => ed.backspace(false)
+            'k' => if at.at < high { ed.erase(at, writer.edit.Pos { block: at.block, at: high }, .Alone) } else { ed.delete(false) }
+            _ => return false
+        }
+        want = .None
+        return true
+    }
+    match key {
+        .Left => {
+            if m.cmd { ed.select(p.line_edge(ed.doc, at, false), m.shift) }
+            else if !sel.is_empty() && !m.shift && !m.opt && !ed.solid() { ed.select(sel.first(), false) }
+            else { ed.select(ed.left(at, m.opt), m.shift) }
+        }
+        .Right => {
+            if m.cmd { ed.select(p.line_edge(ed.doc, at, true), m.shift) }
+            else if !sel.is_empty() && !m.shift && !m.opt && !ed.solid() { ed.select(sel.last(), false) }
+            else { ed.select(ed.right(at, m.opt), m.shift) }
+        }
+        .Up => ed.select(writer.edit.Pos {}, m.shift)
+        .Down => ed.select(ed.end(), m.shift)
+        .Home => ed.select(p.line_edge(ed.doc, at, false), m.shift)
+        .End => ed.select(p.line_edge(ed.doc, at, true), m.shift)
+        .Enter => if m.cmd { return false } else if m.shift { ed.break_line() } else { ed.enter() }
+        .Backspace => if m.cmd && sel.is_empty() { ed.erase(p.line_edge(ed.doc, at, false), at, .Alone) } else { ed.backspace(m.opt) }
+        .Delete => ed.delete(m.opt)
+        .Space => if m.cmd || m.ctrl { return false } else { ed.type_space() }
+        _ => return false
+    }
+    want = .None
+    true
+}
+
+/// The selected part of block `i`, whose corner is at `x`, `y`.
+fn paint_selection(mut v: ui.View<Msg>, k: Look, l: writer.layout.Laid, sel: writer.edit.Sel, i: u64, len: u64, x: f32, y: f32) {
+    let first = sel.first()
+    let last = sel.last()
+    if sel.is_empty() || i < first.block || i > last.block { return }
+    let from = if i == first.block { first.at } else { 0 }
+    let to = if i == last.block { last.at } else { len }
+    for line in l.lines {
+        if from > line.to || to < line.from { continue }
+        let f = if from > line.from { from } else { line.from }
+        let t = if to < line.to { to } else { line.to }
+        // A little extra shows that the selection runs on past the end of the line.
+        let more: f32 = if to > line.to || i < last.block { 6.0 } else { 0.0 }
+        let wide = l.pos[t] - l.pos[f] + more
+        if wide > 0.0 { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.x + line.x + l.pos[f] - l.pos[line.from], y + l.top + line.y, wide, line.h), fill: k.select }) }
+    }
+}
+
+/// Draws the pad, or with `ask` the field of several lines, which shows `hint` while it is empty.
+fn draw_pad(mut v: ui.View<Msg>, a: App, k: Look, ask: bool, hint: str) {
+    let p = if ask { a.ask } else { a.pad }
+    let st = v.style(ui.Style { bg: .Some(k.paper), border_w: 1.0, border: .Some(if p.focused { k.muted } else { k.line }), radius: 8.0, clip_children: true })
+    v.stack(if ask { "ask" } else { "pad" }, ui.Box { style: st, w: .Fill, h: .Fixed { pt: p.h } }) { mut v =>
+        let top = EDGE - p.scroll
+        if hint != "" && p.ed.doc.blocks.len() == 1 && p.ed.block(0).text == "" && a.composing == "" { v.paint_text(hint, ui.PaintText { at: ui.Rect.new(EDGE, top + 1.0, p.w, 20.0), color: k.muted.with_alpha(0.7), font: ui.Font.sized(13.5, PLAIN) }) }
+        for i in p.page.block_at(p.scroll - EDGE)..p.page.laid.len() {
+            let y = top + p.page.tops[i]
+            if y > p.h { break }
+            let l = p.page.laid[i]
+            paint_selection(mut v, k, l, p.ed.sel, i, p.ed.block(i).text.len(), EDGE, y)
+            paint_block(mut v, k, l, p.ed.block(i).text, EDGE, y, p.h)
+        }
+        if p.focused && p.ed.sel.head.block < p.page.laid.len() {
+            let (x, y, h) = p.page.caret(p.ed.sel.head)
+            if a.composing != "" {
+                let font = if ask { ui.Font.sized(13.5, PLAIN) } else { ui.Font.sized(13.0, writer.layout.MONO) }
+                let wide = v.measure_text(a.composing, font)
+                v.paint_rect(ui.PaintRect { at: ui.Rect.new(EDGE + x, top + y + 2.0, wide + 2.0, h - 4.0), fill: k.select })
+                v.paint_text(a.composing, ui.PaintText { at: ui.Rect.new(EDGE + x, top + y, wide + 20.0, h), color: k.heading, font })
+            } else if a.caret_on && p.ed.sel.is_empty() { v.paint_rect(ui.PaintRect { at: ui.Rect.new(EDGE + x - 1.0, top + y + 2.0, 2.0, h - 4.0), fill: k.heading }) }
+        }
+        let long = p.max_scroll()
+        if long > 0.0 {
+            let room = p.h - 8.0
+            let tall = std.f32.max(24.0, room * p.h / (p.h + long))
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.w - 9.0, 4.0 + (room - tall) * p.scroll / long, 5.0, tall), fill: k.muted.with_alpha(0.28), radius: 2.5 })
+        }
+        ()
+    }
+    v.on_input({ move e => match e.kind {
+        .Mods | .KeyUp { .. } => .Pass
+        .Key { key, .. } => {
+            // Cmd+Enter and the commands that are not about text belong to the panel.
+            let mine = match key {
+                .Escape | .F { .. } => false
+                .Enter => !e.mods.cmd
+                .Tab => !ask
+                .Char { ch } => (e.mods.ctrl && !e.mods.cmd) || chord(ch, e.mods) is .Some(.Undo | .Redo | .All | .Copy | .Cut | .Paste)
+                _ => true
+            }
+            if !mine { .Pass } else if ask { .Send(Msg.Ask { e: move e }) } else { .Send(Msg.Pad { e: move e }) }
+        }
+        _ => if ask { .Send(Msg.Ask { e: move e }) } else { .Send(Msg.Pad { e: move e }) }
+    } })
+}
+
+// --- The markdown of a block ---
+
+pub const MARKDOWN_W: f32 = 620.0
+pub const ASK_W: f32 = 460.0
+
+/// Opens the markdown of blocks `lo..hi`, or an empty pad for new ones when there are none.
+fn App.open_markdown(mut a: App, mut c: ui.Cmds<Msg>, lo: u64, hi: u64) {
+    let md = ""
+    for i in lo..hi { if i > lo { md.push("\n\n") }; md.push(a.ed.block(i).source()) }
+    a.open_panel(mut c, .Markdown)
+    a.ask_lo = lo
+    a.ask_hi = hi
+    a.ask_md = md.clone()
+    a.fill_pad(mut c, md)
+}
+
+/// Puts the pad's text into the post.
+fn App.apply_markdown(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process } {
+    let md = a.pad.text()
+    if a.ask_hi == a.ask_lo { if md.trim() != "" { a.ed.insert_blocks(md) } }
+    else if md.trim() == "" { a.ed.drop_blocks(a.ask_lo, a.ask_hi) }
+    else if md != a.ask_md { a.ed.put_blocks(a.ask_lo, a.ask_hi, md) }
+    a.shut(mut c)
+    a.wake(mut c)
+}

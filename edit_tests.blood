@@ -140,7 +140,7 @@ test "kinds" {
     e.set_kind(.Number)
     now(e, "1. a\n2. b")
     e.set_kind(.Quote)
-    now(e, "> a\n\n> b")
+    now(e, "> a\n>\n> b")
 }
 
 test "characters and words" {
@@ -175,7 +175,8 @@ test "the title is a block of its own that never joins the text" {
     go(mut e, 0, 6)
     e.enter()
     e.type_text("New.")
-    now(e, "New.\n\nOne.\n\nTwo.")
+    // Enter only takes the caret from the title into the text.
+    now(e, "New.One.\n\nTwo.")
     e.select_all()
     assert e.sel.anchor.block == 1
 }
@@ -238,4 +239,94 @@ test "typed markers become styles, and undo brings them back" {
     assert f.undo_step()
     assert f.doc.blocks[0].text == "x **b**"
     assert typed(" 2*3*4 a_b_c * x * y").doc.blocks[0].marks.len() == 0
+}
+
+const GRID: str = "| Name | Value |\n|:---|---:|\n| **a** | 1 |\n| b | x\\|y |"
+
+test "a table's cells are text and are written back as a table" {
+    let e = ed("Up.\n\n$GRID\n\nDown.")
+    assert e.block(1).kind is .Table
+    assert e.block(1).text == "Name\tValue\na\t1\nb\tx|y"
+    assert e.block(1).pre == "lr"
+    go(mut e, 1, 12)
+    e.type_text("c")
+    now(e, "Up.\n\n| Name | Value |\n|:---|---:|\n| **ac** | 1 |\n| b | x\\|y |\n\nDown.")
+    assert e.next_cell(false)
+    e.type_text("2")
+    now(e, "Up.\n\n| Name | Value |\n|:---|---:|\n| **ac** | 2 |\n| b | x\\|y |\n\nDown.")
+    // Backspace stops at the edge of the cell.
+    e.backspace(false)
+    e.backspace(false)
+    e.backspace(false)
+    now(e, "Up.\n\n| Name | Value |\n|:---|---:|\n| **ac** | |\n| b | x\\|y |\n\nDown.")
+    e.enter()
+    assert e.block(1).text[0..e.sel.head.at].ends_with("x|y")
+    e.enter()
+    e.type_text("New.")
+    now(e, "Up.\n\n| Name | Value |\n|:---|---:|\n| **ac** | |\n| b | x\\|y |\n\nNew.\n\nDown.")
+}
+
+test "a selection takes a table whole or empties the cells inside it" {
+    let e = ed("Up.\n\n$GRID\n\nDown.")
+    pick(mut e, 1, 7, 1, 12)
+    e.backspace(false)
+    now(e, "Up.\n\n| Name | Va |\n|:---|---:|\n| | 1 |\n| b | x\\|y |\n\nDown.")
+    let f = ed("Up.\n\n$GRID\n\nDown.")
+    pick(mut f, 0, 1, 1, 6)
+    f.snap()
+    assert f.sel.head.at == f.block(1).text.len()
+    f.type_text("n")
+    now(f, "Un\n\nDown.")
+    let g = ed("Up.\n\n$GRID\n\nDown.")
+    pick(mut g, 1, 0, 1, 24)
+    g.toggle(.Bold)
+    assert g.block(1).source() == "| **Name** | **Value** |\n|:---|---:|\n| **a** | **1** |\n| **b** | **x\\|y** |"
+    g.erase(g.sel.first(), g.sel.last(), .Alone)
+    assert g.block(1).text.trim() == ""
+    g.backspace(false)
+    now(g, "Up.\n\nDown.")
+}
+
+test "a table without outer bars, and one whose rows do not match" {
+    let e = ed("a | b\n--- | ---\n1 | 2")
+    assert e.block(0).kind is .Table
+    go(mut e, 0, 1)
+    e.type_text("x")
+    now(e, "| ax | b |\n--- | ---\n| 1 | 2 |")
+    let f = ed("| a | b |\n|---|---|\n| 1 |")
+    assert f.block(0).kind is .Html
+}
+
+test "a picture is selected, stepped over and removed as a whole" {
+    let pic = "{{< img src=\"a.png\" alt=\"\" width=\"80%\" >}}"
+    let e = ed("One.\n\n$pic\n\n---\n\nTwo.")
+    go(mut e, 0, 4)
+    e.select(e.right(e.sel.head, false), false)
+    e.snap()
+    assert e.solid()
+    e.type_text("x")
+    now(e, "One.\n\n$pic\n\n---\n\nTwo.")
+    e.select(e.right(e.sel.head, false), false)
+    e.snap()
+    assert e.solid() && e.sel.head.block == 2
+    e.backspace(false)
+    now(e, "One.\n\n$pic\n\nTwo.")
+    e.snap()
+    assert e.solid()
+    e.enter()
+    e.type_text("Mid.")
+    now(e, "One.\n\n$pic\n\nMid.\n\nTwo.")
+    pick(mut e, 0, 2, 1, 3)
+    e.snap()
+    e.backspace(false)
+    now(e, "On\n\nMid.\n\nTwo.")
+}
+
+test "a formula is one only where the post allows it, and typed footnote marks are live" {
+    let e = ed("A.")
+    go(mut e, 0, 2)
+    e.type_text(" $$a*b*c$$ [^1] {{< x >}}")
+    now(e, "A. $$a\\*b\\*c$$ [^1] {{< x >}}")
+    let m = writer.edit.Ed.open(writer.doc.parse("+++\nmath = true\n+++\n\nA $$x_1$$.\n"))
+    assert m.block(0).marks.len() == 1
 }

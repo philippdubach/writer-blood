@@ -10,12 +10,15 @@ pub struct Stats {
     /// Sentences of more than 30 words.
     pub long: u64 = 0
     pub per_sentence: f64 = 0.0
+    /// Letters in an average word.
+    pub per_word: f64 = 0.0
     pub flesch: i64 = 0
     /// Different words as a share of all words, in percent.
     pub unique: u64 = 0
 }
 
-priv fn alpha(s: str, i: u64) -> bool {
+/// A letter or a digit of any alphabet.
+pub fn alpha(s: str, i: u64) -> bool {
     let b = s.byte(i)
     if b < 128 { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
     // Accented letters and other alphabets; not dashes, curly quotes and signs.
@@ -50,45 +53,94 @@ priv fn syllables(word: str) -> u64 {
     if count == 0 { 1 } else { count }
 }
 
+/// A letter, and not a digit.
+pub fn letter(s: str, i: u64) -> bool { alpha(s, i) && !(s.byte(i) >= '0' && s.byte(i) <= '9') }
+
+priv fn space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' }
+
+/// Where closing quotes and brackets that start at `i` end.
+pub fn past_quotes(s: str, i: u64) -> u64 {
+    let at = i
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == '"' || b == '\'' || b == ')' || b == ']' { at += 1 }
+        // The curly closing quotes.
+        else if b == 226 && at + 2 < s.len() && s.byte(at + 1) == 128 && (s.byte(at + 2) == 153 || s.byte(at + 2) == 157) { at += 3 }
+        else { break }
+    }
+    at
+}
+
+/// Whether `b` ends a sentence.
+pub fn stop(b: u8) -> bool { b == '.' || b == '!' || b == '?' }
+
+/// How many sentences end in `t`: at full stops, with any closing quotes, before a space or the end.
+priv fn sentence_ends(t: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        if !stop(t.byte(i)) { i += 1; continue }
+        while i < t.len() && stop(t.byte(i)) { i += 1 }
+        let end = past_quotes(t, i)
+        if end == t.len() || space(t.byte(end)) { n += 1 }
+    }
+    n
+}
+
+/// How many stretches of `t` between full stops hold more than 30 runs of letters and digits.
+priv fn long_ones(t: str) -> u64 {
+    let long: u64 = 0
+    let runs: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        if alpha(t, i) { runs += 1; while i < t.len() && alpha(t, i) { i = writer.edit.next_char(t, i) }; continue }
+        if stop(t.byte(i)) && i + 1 < t.len() && space(t.byte(i + 1)) { if runs > 30 { long += 1 }; runs = 0 }
+        i = writer.edit.next_char(t, i)
+    }
+    if runs > 30 { long + 1 } else { long }
+}
+
 pub fn measure(texts: Vec<str>) -> Stats {
     let s = Stats {}
     let seen: std.Map<str, bool> = std.Map.new()
     let beats: u64 = 0
+    let letters: u64 = 0
     for raw in texts {
         let t = raw.trim().clone()
         if t == "" { continue }
         s.paragraphs += 1
         if s.characters > 0 { s.characters += 1 }
-        let ends: u64 = 0
-        let in_sentence: u64 = 0
+        // A character outside the first 65,536, such as an emoji, counts as two.
+        for i in 0..t.len() { if t.is_char_boundary(i) { s.characters += if t.byte(i) >= 240 { 2 } else { 1 } } }
         let i: u64 = 0
         while i < t.len() {
-            if alpha(t, i) {
-                let from = i
-                while i < t.len() && (alpha(t, i) || inside(t, i)) { let next = writer.edit.next_char(t, i); s.characters += 1; i = next }
-                let word = std.text.lower(t[from..i])
-                let tail = i
-                while word.ends_with(".") || word.ends_with(",") { word = word[0..word.len() - 1].clone(); tail -= 1 }
-                s.words += 1
-                in_sentence += 1
-                beats += syllables(word)
-                if !seen.contains(word) { seen.insert(move word, true) }
-                if tail < i && t.byte(tail) == '.' && (i == t.len() || t.byte(i) == ' ' || t.byte(i) == '\n' || t.byte(i) == '"' || t.byte(i) == ')') { ends += 1; if in_sentence > 30 { s.long += 1 }; in_sentence = 0 }
-                continue
-            }
-            let b = t.byte(i)
-            if (b == '.' || b == '!' || b == '?') && in_sentence > 0 { ends += 1; if in_sentence > 30 { s.long += 1 }; in_sentence = 0 }
-            s.characters += 1
-            i = writer.edit.next_char(t, i)
+            if !alpha(t, i) { i = writer.edit.next_char(t, i); continue }
+            let from = i
+            while i < t.len() && (alpha(t, i) || inside(t, i)) { if letter(t, i) { letters += 1 }; i = writer.edit.next_char(t, i) }
+            let word = std.text.lower(t[from..i])
+            while word.ends_with(".") || word.ends_with(",") { word = word[0..word.len() - 1].clone() }
+            s.words += 1
+            beats += syllables(word)
+            if !seen.contains(word) { seen.insert(move word, true) }
         }
-        if in_sentence > 30 { s.long += 1 }
-        s.sentences += if ends == 0 { 1 } else { ends }
+        s.long += long_ones(t)
+        s.sentences += std.num.max<u64>(1, sentence_ends(t))
     }
     let n = if s.words == 0 { 1 } else { s.words }.to_f64()
     s.per_sentence = s.words.to_f64() / (if s.sentences == 0 { 1 } else { s.sentences }).to_f64()
+    s.per_word = letters.to_f64() / n
     s.flesch = std.f64.round(206.835 - 1.015 * s.per_sentence - 84.6 * (beats.to_f64() / n)).to_i64()
     s.unique = std.f64.round(100.0 * seen.len().to_f64() / n).to_u64()
     s
+}
+
+/// The numbers of a text in markdown, with or without its front matter.
+pub fn of_markdown(text: str) -> Stats {
+    let d = writer.doc.parse(text)
+    if d.blocks.len() == 0 { return Stats {} }
+    let last = d.blocks.len() - 1
+    let end = writer.edit.Pos { block: last, at: d.blocks[last].text.len() }
+    measure(texts(d, writer.edit.Pos {}, end))
 }
 
 /// The text the counts read: paragraphs, quotes and list items, without markup kept as source.
@@ -121,7 +173,7 @@ pub fn level(f: i64) -> str {
 
 pub fn duration(words: u64, per_minute: u64) -> str {
     if words == 0 { return "0 s" }
-    if words < per_minute { let s = words * 60 / per_minute; return "${if s == 0 { 1 } else { s }} s" }
+    if words < per_minute { let s = (words * 120 + per_minute) / (per_minute * 2); return "${if s == 0 { 1 } else { s }} s" }
     "${(words * 2 + per_minute) / (per_minute * 2)} min"
 }
 

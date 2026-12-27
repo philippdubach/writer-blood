@@ -1,4 +1,4 @@
-// What Blood's UI does not offer yet: the Mac's spell checker, and whether the Mac is in dark mode.
+// What Blood's UI does not offer yet: the Mac's spell checker, its dark mode and the app's own menu items.
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 
@@ -59,4 +59,103 @@ uint64_t writer_mac_guesses(const uint8_t *p, uint64_t n, uint8_t *out, uint64_t
 // Adds a word to the user's own Mac dictionary, as "Learn Spelling" does in every Mac app.
 void writer_mac_learn(const uint8_t *p, uint64_t n) {
     @autoreleasepool { NSString *s = text_of(p, n); if (s.length) [NSSpellChecker.sharedSpellChecker learnWord:s]; }
+}
+
+// --- The clipboard ---
+
+static NSString *const MARKDOWN = @"com.philippdubach.writer-blood.markdown";
+
+void writer_mac_copy(const uint8_t *md, uint64_t md_n, const uint8_t *html, uint64_t html_n, const uint8_t *plain, uint64_t plain_n) {
+    @autoreleasepool {
+        NSPasteboard *b = NSPasteboard.generalPasteboard;
+        [b clearContents];
+        [b setString:text_of(plain, plain_n) forType:NSPasteboardTypeString];
+        // Without the encoding, other apps read "é" and curly quotes as two or three wrong letters.
+        [b setString:[@"<meta charset=\"utf-8\">" stringByAppendingString:text_of(html, html_n)] forType:NSPasteboardTypeHTML];
+        [b setString:text_of(md, md_n) forType:MARKDOWN];
+    }
+}
+
+// Returns the length in bytes of the markdown on the clipboard, and writes it when it fits.
+uint64_t writer_mac_copied(uint8_t *out, uint64_t room) {
+    @autoreleasepool {
+        NSData *d = [[NSPasteboard.generalPasteboard stringForType:MARKDOWN] dataUsingEncoding:NSUTF8StringEncoding];
+        if (d.length && d.length <= room) memcpy(out, d.bytes, d.length);
+        return d.length;
+    }
+}
+
+// --- Menus ---
+
+// From Blood's UI: puts an event into the window's queue, as if the user had pressed the keys.
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+enum { KEY_EVENT = 7, CMD = 1, SHIFT = 2, OPT = 4, CTRL = 8 };
+
+@interface WriterMenu : NSObject
+@property uint64_t host;
+@end
+
+@implementation WriterMenu
+// An item's tag holds the key in its low 16 bits and the modifiers above them.
+- (void)send:(NSMenuItem *)item { blood_ui_post_event(self.host, KEY_EVENT, (uint64_t)(item.tag >> 16), item.tag & 0xffff, 0); }
+@end
+
+static WriterMenu *g_menu;
+
+static NSMenuItem *item_of(NSString *title, NSString *shown, int mods, char key) {
+    NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:title action:@selector(send:) keyEquivalent:shown];
+    i.target = g_menu;
+    i.tag = (mods << 16) | key;
+    return i;
+}
+
+static NSMenu *menu_named(NSString *title) {
+    for (NSMenuItem *i in NSApp.mainMenu.itemArray) if ([i.submenu.title isEqualToString:title]) return i.submenu;
+    return nil;
+}
+
+// Adds the app's own commands to the menus that Blood's UI made. Each one sends the keys that the app knows.
+void writer_mac_menus(uint64_t host) {
+    @autoreleasepool {
+        NSMenu *bar = NSApp.mainMenu;
+        if (g_menu || bar.numberOfItems == 0) return;
+        g_menu = [WriterMenu new];
+        g_menu.host = host;
+        // The window comes back where it was, at the size it had.
+        for (NSWindow *w in NSApp.windows) {
+            if (!w.isVisible || !(w.styleMask & NSWindowStyleMaskTitled)) continue;
+            [w setFrameUsingName:@"Writer"];
+            [w setFrameAutosaveName:@"Writer"];
+            break;
+        }
+        NSMenu *app = [bar itemAtIndex:0].submenu;
+        [app insertItem:[NSMenuItem separatorItem] atIndex:0];
+        [app insertItem:item_of(@"Settings…", @",", CMD, ',') atIndex:0];
+        [app insertItem:[NSMenuItem separatorItem] atIndex:0];
+        [app insertItemWithTitle:@"About Writer Blood" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@"" atIndex:0].target = NSApp;
+
+        NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+        [file addItem:item_of(@"New Draft…", @"n", CMD, 'n')];
+        [file addItem:item_of(@"Save", @"s", CMD, 's')];
+        [file addItem:[NSMenuItem separatorItem]];
+        [file addItem:item_of(@"Pull from Forgejo", @"", CMD | OPT | CTRL, 'p')];
+        NSMenuItem *holder = [NSMenuItem new];
+        holder.submenu = file;
+        [bar insertItem:holder atIndex:1];
+
+        NSMenu *edit = menu_named(@"Edit");
+        [edit addItem:[NSMenuItem separatorItem]];
+        [edit addItem:item_of(@"Find…", @"f", CMD, 'f')];
+
+        NSMenu *view = menu_named(@"View");
+        [view insertItem:[NSMenuItem separatorItem] atIndex:0];
+        [view insertItem:item_of(@"Zoom Out", @"-", CMD, '-') atIndex:0];
+        [view insertItem:item_of(@"Zoom In", @"+", CMD, '+') atIndex:0];
+        // "=" is the same key without Shift on many keyboards.
+        NSMenuItem *also = item_of(@"Zoom In", @"=", CMD, '+');
+        also.hidden = YES;
+        also.allowsKeyEquivalentWhenHidden = YES;
+        [view insertItem:also atIndex:0];
+        [view insertItem:item_of(@"Actual Size", @"0", CMD, '0') atIndex:0];
+    }
 }

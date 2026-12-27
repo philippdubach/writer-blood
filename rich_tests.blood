@@ -1,0 +1,8 @@
+namespace writer.rich.tests
+
+test "copied text becomes HTML and plain text" {
+    assert writer.rich.html("a **b** [c](http://x.y/?a=1&b=2)", false) == "a <strong>b</strong> <a href=\"http://x.y/?a=1&amp;b=2\">c</a>"
+    assert writer.rich.html("## T\n\nOne <two>.\n\n- a\n- b\n  - c\n- d\n\n> q\n>\n> r\n", false) == "<h2>T</h2><p>One &lt;two&gt;.</p><ul><li>a</li><li>b<ul><li>c</li></ul></li><li>d</li></ul><blockquote><p>q</p><p>r</p></blockquote>"
+    assert writer.rich.html("| a | b |\n|---|---|\n| 1 | *2* |\n\n```js\nx < 1\n```\n", false) == "<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td><em>2</em></td></tr></table><pre><code>x &lt; 1\n</code></pre>"
+    assert writer.rich.plain("## T\n\nOne *two*.\n\n- a\n- b\n", false) == "T\n\nOne two.\n\n• a\n• b"
+}

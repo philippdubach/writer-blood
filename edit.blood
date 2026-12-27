@@ -19,6 +19,10 @@ pub struct Step {
     old: Vec<writer.doc.Block>
     before: Sel
     group: Group
+    /// The space behind the block above, which a change may widen.
+    edge: str
+    /// The front matter and the space under it, when the step changed them.
+    head: Option<(str, str)>
 }
 
 pub struct Ed {
@@ -31,6 +35,8 @@ pub struct Ed {
     /// Counts changes to the document.
     pub rev: u64 = 1
     joinable: bool = false
+    /// The last number given to a block.
+    ids: u64 = 0
 }
 
 pub fn Pos.before(a: Pos, b: Pos) -> bool { a.block < b.block || (a.block == b.block && a.at < b.at) }
@@ -47,8 +53,8 @@ pub fn Ed.open(move doc: writer.doc.Doc) -> Ed {
     if doc.blocks.len() == 0 { doc.blocks.push(empty_para()); if doc.lead.is_empty() && !doc.front.is_empty() { doc.lead = "\n\n" } }
     // Every block gets its own number, so a layout is never taken for another block's.
     let n: u64 = 0
-    for b in mut doc.blocks { n += 1; b.rev = n }
-    Ed { doc: move doc, rev: n + 1 }
+    for b in mut doc.blocks { n += 1; b.rev = n; b.id = n }
+    Ed { doc: move doc, rev: n + 1, ids: n + 1 }
 }
 
 /// Opens a post with its title as the first block.
@@ -56,7 +62,8 @@ pub fn Ed.open_post(move doc: writer.doc.Doc, title: str) -> Ed {
     let e = Ed.open(move doc)
     let had = std.mem.take(mut e.doc.blocks)
     e.rev += 1
-    let all: Vec<writer.doc.Block> = [writer.doc.Block { kind: .Head(0), raw: "", gap: "", text: title.clone(), rev: e.rev }]
+    let all: Vec<writer.doc.Block> = [writer.doc.Block { kind: .Head(0), raw: "", gap: "", text: title.clone(), rev: e.rev, id: e.rev }]
+    e.ids = e.rev
     for b in move had { all.push(move b) }
     e.doc.blocks = move all
     e.sel = Sel.at(Pos { block: 1, at: 0 })
@@ -168,8 +175,43 @@ pub fn word_at(s: str, i: u64) -> (u64, u64) {
     (a, b)
 }
 
+/// Whether the arrow keys step over block `i` in one go: always over a picture or a card, over a
+/// table while a selection that starts elsewhere grows.
+priv fn Ed.whole(e: Ed, i: u64) -> bool {
+    e.doc.blocks[i].folds() || (e.doc.blocks[i].kind is .Table && e.sel.anchor.block != i)
+}
+
+/// Whether the selection is one block that shows no text of its own.
+pub fn Ed.solid(e: Ed) -> bool { e.sel.anchor.block == e.sel.head.block && e.doc.blocks[e.sel.head.block].folds() }
+
+/// A picture, a card or a line is selected as a whole, and so is a table at the end of a longer selection.
+pub fn Ed.snap(mut e: Ed) {
+    let (a, h) = (e.sel.anchor, e.sel.head)
+    let last = e.doc.blocks.len()
+    if a.block >= last || h.block >= last { return }
+    if a.block == h.block {
+        if e.doc.blocks[h.block].folds() { e.sel = Sel { anchor: Pos { block: h.block, at: 0 }, head: Pos { block: h.block, at: e.doc.blocks[h.block].text.len() } } }
+        return
+    }
+    let down = a.block < h.block
+    if e.whole_end(a.block) { e.sel.anchor.at = if down { 0 } else { e.doc.blocks[a.block].text.len() } }
+    if e.whole_end(h.block) { e.sel.head.at = if down { e.doc.blocks[h.block].text.len() } else { 0 } }
+}
+
+priv fn Ed.whole_end(e: Ed, i: u64) -> bool { e.doc.blocks[i].folds() || e.doc.blocks[i].kind is .Table }
+
+/// The ends of the table cell around `at`; of the whole text in any other block.
+pub fn cell_at(b: writer.doc.Block, at: u64) -> (u64, u64) {
+    if !(b.kind is .Table) { return (0, b.text.len()) }
+    let from = at
+    let to = at
+    while from > 0 && !(b.text.byte(from - 1) == '\t' || b.text.byte(from - 1) == '\n') { from -= 1 }
+    while to < b.text.len() && !(b.text.byte(to) == '\t' || b.text.byte(to) == '\n') { to += 1 }
+    (from, to)
+}
+
 pub fn Ed.left(e: Ed, p: Pos, by_word: bool) -> Pos {
-    if p.at == 0 {
+    if p.at == 0 || e.whole(p.block) {
         if p.block == 0 { return p }
         return Pos { block: p.block - 1, at: e.doc.blocks[p.block - 1].text.len() }
     }
@@ -179,7 +221,7 @@ pub fn Ed.left(e: Ed, p: Pos, by_word: bool) -> Pos {
 
 pub fn Ed.right(e: Ed, p: Pos, by_word: bool) -> Pos {
     let t = e.block(p.block)
-    if p.at >= t.text.len() {
+    if p.at >= t.text.len() || e.whole(p.block) {
         if p.block + 1 >= e.doc.blocks.len() { return p }
         return Pos { block: p.block + 1, at: 0 }
     }
@@ -281,11 +323,11 @@ fn join(mut b: writer.doc.Block, more: writer.doc.Block) {
 fn retype(mut b: writer.doc.Block, kind: writer.doc.Kind) {
     if b.kind == kind { return }
     if b.kind.is_source() && !kind.is_source() {
-        let (text, marks) = writer.doc.parse_inline(b.text)
+        let (text, marks) = writer.doc.parse_inline(b.text, b.math)
         b.text = move text
         b.marks = move marks
     } else if !b.kind.is_source() && kind.is_source() {
-        b.text = writer.doc.inline_md(b.text, b.marks)
+        b.text = writer.doc.inline_md(b.text, b.marks, b.math)
         b.marks = []
     }
     b.kind = kind
@@ -324,7 +366,14 @@ fn Ed.splice(mut e: Ed, lo: u64, hi: u64, move fresh: Vec<writer.doc.Block>) -> 
     }
     for f in move waiting { out.push(move f) }
     e.rev += 1
-    for k in lo..lo + n { out[k].rev = e.rev }
+    for k in lo..lo + n {
+        out[k].rev = e.rev
+        out[k].math = e.doc.math
+        // Of two halves of a block, the first keeps its number.
+        let taken = out[k].id == 0
+        for j in lo..k { if out[j].id == out[k].id { taken = true } }
+        if taken { e.ids += 1; out[k].id = e.ids }
+    }
     e.doc.blocks = move out
     // The file keeps its ending; blocks that now meet get a blank line between them.
     let last = e.doc.blocks.len() - 1
@@ -339,16 +388,57 @@ fn Ed.splice(mut e: Ed, lo: u64, hi: u64, move fresh: Vec<writer.doc.Block>) -> 
         let both = e.doc.blocks[k].kind.is_list() && e.doc.blocks[k + 1].kind.is_list()
         let lines = newlines(e.doc.blocks[k].gap)
         if both { if lines == 0 || (structural && lines > 1 && e.doc.blocks[k].dirty && e.doc.blocks[k + 1].dirty) { e.doc.blocks[k].gap = "\n" } }
-        else if lines == 0 || (lines < 2 && structural) { e.doc.blocks[k].gap = "\n\n" }
+        else if lines == 0 || (lines < 2 && structural && (n == 0 || e.doc.blocks[k].dirty || e.doc.blocks[k + 1].dirty)) { e.doc.blocks[k].gap = "\n\n" }
+        // A lone ">" joins two paragraphs of one quote, and nothing else.
+        if e.doc.blocks[k].gap.contains(">") && !(e.doc.blocks[k].kind is .Quote && e.doc.blocks[k + 1].kind is .Quote) { e.doc.blocks[k].gap = "\n\n" }
     }
     if !(e.doc.blocks[last].kind is .Line | .Head(0)) { e.doc.blocks[last].gap = move tail }
     old
 }
 
+priv fn number_of(pre: str) -> u64 { let t = pre.trim(); if t.len() < 2 { 1 } else { std.num.parse_u64(t[0..t.len() - 1]) ?? 1 } }
+
+priv fn deep(pre: str) -> u64 { let n: u64 = 0; while n < pre.len() && pre.byte(n) == ' ' { n += 1 }; n }
+
+/// When a change adds or removes items of a numbered list, the items after it count on. They become
+/// part of the change, so one undo brings the old numbers back.
+priv fn Ed.renumber(e: Ed, lo: u64, hi: u64, move fresh: Vec<writer.doc.Block>) -> (u64, Vec<writer.doc.Block>) {
+    let same = fresh.len() == hi - lo
+    if same { for k in 0..fresh.len() { if fresh[k].kind != e.doc.blocks[lo + k].kind { same = false } } }
+    if same { return (hi, move fresh) }
+    let some = hi < e.doc.blocks.len() && e.doc.blocks[hi].kind is .Number
+    for b in fresh { if b.kind is .Number { some = true } }
+    if !some { return (hi, move fresh) }
+    let end = hi
+    while end < e.doc.blocks.len() && e.doc.blocks[end].kind.is_list() { fresh.push(e.doc.blocks[end].clone()); end += 1 }
+    // The last number at each depth. The first item of a list keeps its own number.
+    let last: Vec<(u64, u64)> = []
+    let i = lo
+    while i > 0 && e.doc.blocks[i - 1].kind.is_list() { i -= 1 }
+    let first = if lo < hi && i == lo && e.doc.blocks[lo].kind is .Number { number_of(e.doc.blocks[lo].pre) } else { 0 }
+    for j in i..lo { let b = e.doc.blocks[j]; last = [x for x in last if x.0 < deep(b.pre)]; if b.kind is .Number { last.push((deep(b.pre), number_of(b.pre))) } }
+    for b in mut fresh {
+        if !b.kind.is_list() { last = []; first = 0; continue }
+        let d = deep(b.pre)
+        let was: Option<u64> = .None
+        for (x, n) in last { if x == d { was = .Some(n) } }
+        last = [x for x in last if x.0 < d]
+        if !(b.kind is .Number) { continue }
+        let own = number_of(b.pre)
+        let want = match was { .Some(n) => if n == own && !b.dirty { own } else { n + 1 }, .None => if first > 0 && d == 0 { first } else { own } }
+        first = 0
+        if want != own { b.pre = b.pre.replace("$own", "$want"); b.dirty = true }
+        last.push((d, want))
+    }
+    (end, move fresh)
+}
+
 /// Replaces blocks `lo..hi` as one step the user can undo.
 fn Ed.change(mut e: Ed, lo: u64, hi: u64, move fresh: Vec<writer.doc.Block>, after: Sel, group: Group) {
     let before = e.sel
+    let (hi, fresh) = e.renumber(lo, hi, move fresh)
     let n = fresh.len()
+    let edge = if lo > 0 { e.doc.blocks[lo - 1].gap.clone() } else { "" }
     let old = e.splice(lo, hi, move fresh)
     let joined = false
     if e.joinable && !(group is .Alone) && e.undo.len() > 0 {
@@ -357,7 +447,7 @@ fn Ed.change(mut e: Ed, lo: u64, hi: u64, move fresh: Vec<writer.doc.Block>, aft
     }
     if !joined {
         if e.undo.len() >= 400 { let _ = (try e.undo.remove(0)).ok() }
-        e.undo.push(Step { lo, n, old: move old, before, group })
+        e.undo.push(Step { lo, n, old: move old, before, group, edge, head: .None })
     }
     e.redo.clear()
     e.sel = Sel { anchor: e.clamp(after.anchor), head: e.clamp(after.head) }
@@ -367,11 +457,20 @@ fn Ed.change(mut e: Ed, lo: u64, hi: u64, move fresh: Vec<writer.doc.Block>, aft
 fn Ed.swap(mut e: Ed, move s: Step) -> Step {
     let before = e.sel
     let n = s.old.len()
+    let edge = if s.lo > 0 { e.doc.blocks[s.lo - 1].gap.clone() } else { "" }
     let old = e.splice(s.lo, s.lo + s.n, move s.old)
+    if s.lo > 0 { e.doc.blocks[s.lo - 1].gap = s.edge.clone() }
+    let head: Option<(str, str)> = .None
+    if s.head is .Some((front, lead)) {
+        head = .Some((e.doc.front.clone(), e.doc.lead.clone()))
+        e.doc.front = front.clone()
+        e.doc.lead = lead.clone()
+        e.doc.math = writer.doc.has_math(front)
+    }
     e.sel = Sel { anchor: e.clamp(s.before.anchor), head: e.clamp(s.before.head) }
     e.joinable = false
     e.next = .None
-    Step { lo: s.lo, n, old: move old, before, group: .Alone }
+    Step { lo: s.lo, n, old: move old, before, group: .Alone, edge, head }
 }
 
 pub fn Ed.undo_step(mut e: Ed) -> bool {
@@ -399,22 +498,46 @@ pub fn Ed.settle(mut e: Ed) { e.joinable = false }
 fn Ed.without(e: Ed, a: Pos, z: Pos) -> (Vec<writer.doc.Block>, Pos) {
     let first = e.doc.blocks[a.block].clone()
     if a.block == z.block {
+        if first.kind is .Table { clear(mut first, a.at, z.at); return ([move first], a) }
         cut(mut first, a.at, z.at)
         return ([move first], a)
     }
     let last = e.doc.blocks[z.block].clone()
+    if first.kind.is_solid() || last.kind.is_solid() {
+        // Text never joins a table or a picture. What is left of the two ends stays apart.
+        let (head, tail) = (first.text.len(), last.text.len())
+        if first.kind is .Table || first.folds() { first.text = ""; first.marks = [] } else { cut(mut first, a.at, head) }
+        if last.kind is .Table || last.folds() { last.text = ""; last.marks = [] } else { cut(mut last, 0, z.at) }
+        let _ = tail
+        let titled = first.kind is .Head(0)
+        let out: Vec<writer.doc.Block> = []
+        let at = a
+        if titled || first.text.len() > 0 { out.push(move first) } else { at = Pos { block: a.block, at: 0 } }
+        if last.text.len() > 0 { out.push(move last) }
+        if out.len() == 0 || (titled && out.len() == 1 && z.block + 1 == e.doc.blocks.len()) { out.push(empty_para()) }
+        return (move out, at)
+    }
     let end = first.text.len()
     cut(mut first, a.at, end)
     cut(mut last, 0, z.at)
     if first.kind is .Head(0) { return ([move first, move last], a) }
-    if first.kind.is_source() || last.kind.is_source() {
-        if a.at == 0 && last.text.len() > 0 { return ([move last], Pos { block: a.block, at: 0 }) }
-        if last.text.len() == 0 { return ([move first], a) }
-        return ([move first, move last], a)
-    }
     join(mut first, last)
     ([move first], a)
 }
+
+/// Empties the selected part of a table's cells; the cells stay.
+priv fn clear(mut b: writer.doc.Block, from: u64, to: u64) {
+    let i = to
+    while i > from {
+        let low = i
+        while low > from && b.text.byte(low - 1) != '\t' && b.text.byte(low - 1) != '\n' { low -= 1 }
+        cut(mut b, low, i)
+        i = if low > from { low - 1 } else { from }
+    }
+}
+
+/// Whether nothing is written in block `i`, not even in a cell.
+priv fn Ed.blank(e: Ed, i: u64) -> bool { e.doc.blocks[i].text.trim().is_empty() }
 
 pub fn Ed.erase(mut e: Ed, a: Pos, z: Pos, group: Group) {
     let (fresh, at) = e.without(a, z)
@@ -423,7 +546,7 @@ pub fn Ed.erase(mut e: Ed, a: Pos, z: Pos, group: Group) {
 }
 
 pub fn Ed.type_text(mut e: Ed, s: str) {
-    if s.is_empty() { return }
+    if s.is_empty() || e.solid() { return }
     let a = e.sel.first()
     let z = e.sel.last()
     let kinds = match e.next { .Some(k) => k.clone(), .None => kinds_at(e.doc.blocks[a.block], if e.sel.is_empty() { a.at } else { next_char(e.doc.blocks[a.block].text, a.at) }) }
@@ -444,6 +567,7 @@ pub fn Ed.close_marker(mut e: Ed) -> bool {
     let p = e.sel.head
     let b = e.doc.blocks[p.block].clone()
     if !e.sel.is_empty() || b.kind.is_source() || p.at < 3 || p.at > b.text.len() { return false }
+    let (low, _) = cell_at(b, p.at)
     let t = b.text[0..p.at].clone()
     // Markers inside code stay as they are.
     for m in b.marks { if m.kind is .Code | .Lit | .Link && m.from < p.at && p.at <= m.to { return false } }
@@ -451,7 +575,7 @@ pub fn Ed.close_marker(mut e: Ed) -> bool {
         let mid = t.rfind("](") ?? return false
         let open = t[0..mid].rfind("[") ?? return false
         let href = t[mid + 2..p.at - 1].clone()
-        if mid == open + 1 || href == "" || href.contains(" ") || href.contains(")") || (open > 0 && t.byte(open - 1) == '!') { return false }
+        if open < low || mid == open + 1 || href == "" || href.contains(" ") || href.contains(")") || (open > 0 && t.byte(open - 1) == '!') { return false }
         cut(mut b, mid, p.at)
         cut(mut b, open, open + 1)
         b.marks.push(writer.doc.Mark { from: open, to: mid - 1, kind: .Link, href: move href })
@@ -460,10 +584,11 @@ pub fn Ed.close_marker(mut e: Ed) -> bool {
     }
     for (mark, kind) in MARKERS {
         let n = mark.len()
-        if !t.ends_with(mark) || p.at < 2 * n + 1 { continue }
+        if !t.ends_with(mark) || p.at < low + 2 * n + 1 { continue }
         let end = p.at - n
         let open = t[0..end].rfind(mark) ?? continue
         let from = open + n
+        if open < low { return false }
         if from >= end { return false }
         let first = t.byte(from)
         let last = t.byte(end - 1)
@@ -519,12 +644,29 @@ pub fn Ed.type_space(mut e: Ed) {
 }
 
 pub fn Ed.enter(mut e: Ed) {
+    if e.solid() { let k = e.sel.head.block + 1; e.settle(); e.change(k, k, [empty_para()], Sel.at(Pos { block: k, at: 0 }), .Alone); return }
     if !e.sel.is_empty() { e.erase(e.sel.first(), e.sel.last(), .Alone) }
     e.next = .None
     let p = e.sel.head
     let b = e.doc.blocks[p.block].clone()
+    // The title is one line; Enter goes on to the text.
+    if b.kind is .Head(0) && p.block + 1 < e.doc.blocks.len() { e.settle(); e.sel = Sel.at(Pos { block: p.block + 1, at: 0 }); return }
+    if b.kind is .Table {
+        // Enter goes to the cell below, and from the last row to a paragraph after the table.
+        let cells = b.cells()
+        for i in 0..cells.len() {
+            if p.at > cells[i].1 { continue }
+            if i + b.pre.len() < cells.len() { e.sel = Sel.at(Pos { block: p.block, at: cells[i + b.pre.len()].1 }); return }
+            break
+        }
+        let k = p.block + 1
+        if k < e.doc.blocks.len() && e.doc.blocks[k].kind is .Para && e.doc.blocks[k].text.is_empty() { e.sel = Sel.at(Pos { block: k, at: 0 }); return }
+        e.settle()
+        e.change(k, k, [empty_para()], Sel.at(Pos { block: k, at: 0 }), .Alone)
+        return
+    }
     if b.kind.is_source() {
-        let many = b.kind is .Code | .Math | .Table | .Html
+        let many = b.kind is .Code | .Math | .Html
         if many && p.at < b.text.len() { e.type_text("\n"); return }
         let at = if many || p.at > 0 { p.block + 1 } else { p.block }
         e.change(at, at, [empty_para()], Sel.at(Pos { block: at, at: 0 }), .Alone)
@@ -549,7 +691,6 @@ pub fn Ed.enter(mut e: Ed) {
             return
         }
     }
-    if b.kind is .Head(0) && p.at == 0 && p.block + 1 < e.doc.blocks.len() { e.sel = Sel.at(Pos { block: p.block + 1, at: 0 }); return }
     let tail = split_off(mut b, p.at)
     if b.kind is .Head(0) { retype(mut tail, .Para) }
     else if b.kind is .Head(_) | .Foot {
@@ -558,7 +699,7 @@ pub fn Ed.enter(mut e: Ed) {
     }
     if b.kind is .Number { tail.pre = next_number(b.pre) }
     tail.gap = b.gap.clone()
-    if b.kind.is_list() { b.gap = "\n" } else { b.gap = "\n\n" }
+    if b.kind.is_list() { b.gap = "\n" } else if b.kind is .Quote { b.gap = "\n>\n" } else { b.gap = "\n\n" }
     e.change(p.block, p.block + 1, [move b, move tail], Sel.at(Pos { block: p.block + 1, at: 0 }), .Alone)
 }
 
@@ -571,19 +712,46 @@ priv fn next_number(pre: str) -> str {
 
 /// A line break inside the paragraph.
 pub fn Ed.break_line(mut e: Ed) {
+    if e.solid() { let k = e.sel.head.block; e.settle(); e.change(k, k, [empty_para()], Sel.at(Pos { block: k, at: 0 }), .Alone); return }
     if !e.sel.is_empty() { e.erase(e.sel.first(), e.sel.last(), .Alone) }
     let p = e.sel.head
     if e.doc.blocks[p.block].kind.is_source() { e.type_text("\n"); return }
     if e.doc.blocks[p.block].kind is .Line | .Head(0) { e.enter(); return }
+    if e.doc.blocks[p.block].kind is .Table { e.type_text("<br>"); return }
     let b = e.doc.blocks[p.block].clone()
     put(mut b, p.at, "\n", kinds_at(b, p.at))
     b.marks.push(writer.doc.Mark { from: p.at, to: p.at + 1, kind: .Esc })
     e.change(p.block, p.block + 1, [move b], Sel.at(Pos { block: p.block, at: p.at + 1 }), .Alone)
 }
 
+/// The cell after or before the caret's, for Tab. False at the table's end.
+pub fn Ed.next_cell(mut e: Ed, back: bool) -> bool {
+    let p = e.sel.head
+    if !(e.doc.blocks[p.block].kind is .Table) { return false }
+    let cells = e.doc.blocks[p.block].cells()
+    for i in 0..cells.len() {
+        if p.at > cells[i].1 { continue }
+        if (back && i == 0) || (!back && i + 1 == cells.len()) { return false }
+        let to = if back { i - 1 } else { i + 1 }
+        e.settle()
+        e.next = .None
+        e.sel = Sel { anchor: Pos { block: p.block, at: cells[to].0 }, head: Pos { block: p.block, at: cells[to].1 } }
+        return true
+    }
+    false
+}
+
 pub fn Ed.backspace(mut e: Ed, by_word: bool) {
+    if e.solid() { let k = e.sel.head.block; e.drop_blocks(k, k + 1); return }
     if !e.sel.is_empty() { e.erase(e.sel.first(), e.sel.last(), .Alone); return }
     let p = e.sel.head
+    if e.doc.blocks[p.block].kind is .Table {
+        if e.blank(p.block) { e.drop_blocks(p.block, p.block + 1); return }
+        let (low, _) = cell_at(e.doc.blocks[p.block], p.at)
+        let q = e.left(p, by_word)
+        if p.at > low { e.erase(Pos { block: p.block, at: if q.at < low { low } else { q.at } }, p, .Erasing) }
+        return
+    }
     if p.at > 0 { e.erase(e.left(p, by_word), p, .Erasing); return }
     let b = e.doc.blocks[p.block].clone()
     if b.kind is .Head(0) { return }
@@ -600,12 +768,12 @@ pub fn Ed.backspace(mut e: Ed, by_word: bool) {
         if b.text.is_empty() && e.doc.blocks.len() > 2 { e.change(p.block, p.block + 1, [], Sel.at(end), .Alone) } else { e.sel = Sel.at(end) }
         return
     }
-    if prev.text.is_empty() && !prev.kind.is_source() {
+    if prev.text.is_empty() && !prev.kind.is_solid() {
         b.dirty = b.dirty
         e.change(p.block - 1, p.block + 1, [move b], Sel.at(Pos { block: p.block - 1, at: 0 }), .Alone)
         return
     }
-    if prev.kind.is_source() || b.kind.is_source() {
+    if prev.kind.is_solid() || b.kind.is_solid() {
         if b.text.is_empty() { e.change(p.block - 1, p.block + 1, [move prev], Sel.at(end), .Alone) }
         else { e.sel = Sel.at(end) }
         return
@@ -615,10 +783,21 @@ pub fn Ed.backspace(mut e: Ed, by_word: bool) {
 }
 
 pub fn Ed.delete(mut e: Ed, by_word: bool) {
+    if e.solid() { let k = e.sel.head.block; e.drop_blocks(k, k + 1); return }
     if !e.sel.is_empty() { e.erase(e.sel.first(), e.sel.last(), .Alone); return }
     let p = e.sel.head
     let q = e.right(p, by_word)
     if q == p { return }
+    if e.doc.blocks[p.block].kind is .Table {
+        let (_, high) = cell_at(e.doc.blocks[p.block], p.at)
+        if p.at < high { e.erase(p, Pos { block: p.block, at: if q.block != p.block || q.at > high { high } else { q.at } }, .Erasing) }
+        return
+    }
+    if q.block != p.block && e.doc.blocks[q.block].kind.is_solid() {
+        // An empty paragraph above a picture or a table goes; text above it stays apart from it.
+        if e.doc.blocks[p.block].text.is_empty() && e.doc.blocks[p.block].kind is .Para { e.change(p.block, p.block + 1, [], Sel.at(p), .Alone) } else { e.sel = Sel.at(q) }
+        return
+    }
     if q.block == p.block { e.erase(p, q, .Erasing); return }
     e.sel = Sel.at(q)
     if e.doc.blocks[q.block].kind is .Para { e.backspace(false) } else { e.erase(p, q, .Alone) }
@@ -629,6 +808,7 @@ pub fn Ed.paste(mut e: Ed, text: str) {
     let clean = text.replace("\r\n", "\n").replace("\r", "\n")
     if clean.is_empty() { return }
     e.settle()
+    if e.solid() { e.insert_blocks(clean); return }
     let a = e.sel.first()
     let z = e.sel.last()
     let (fresh, at) = e.without(a, z)
@@ -636,6 +816,14 @@ pub fn Ed.paste(mut e: Ed, text: str) {
         let one = clean.trim().replace("\n", " ")
         put(mut fresh[0], at.at, one, [])
         e.change(a.block, z.block + 1, move fresh, Sel.at(Pos { block: a.block, at: at.at + one.len() }), .Alone)
+        return
+    }
+    if fresh[0].kind is .Table {
+        // A cell holds one line of text.
+        let (text, marks) = writer.doc.parse_inline(clean.trim().replace("\n", " ").replace("\t", " "), e.doc.math)
+        put(mut fresh[0], at.at, text, [])
+        for m in marks { fresh[0].marks.push(writer.doc.Mark { from: m.from + at.at, to: m.to + at.at, kind: m.kind, href: m.href.clone(), alt: m.alt }) }
+        e.change(a.block, z.block + 1, move fresh, Sel.at(Pos { block: a.block, at: at.at + text.len() }), .Alone)
         return
     }
     if fresh[0].kind is .Line {
@@ -658,7 +846,7 @@ pub fn Ed.paste(mut e: Ed, text: str) {
         e.change(a.block, z.block + 1, move fresh, Sel.at(Pos { block: a.block, at: at.at + clean.len() }), .Alone)
         return
     }
-    let (lead, blocks) = writer.doc.parse_blocks(clean)
+    let (lead, blocks) = writer.doc.parse_blocks(clean, e.doc.math)
     if blocks.len() == 0 { e.type_text(clean.replace("\n", " ")); return }
     if blocks.len() == 1 && blocks[0].kind is .Para {
         let tail = split_off(mut fresh[0], at.at)
@@ -694,15 +882,36 @@ pub fn Ed.selected_md(e: Ed) -> str {
         let from = if i == a.block { a.at } else { 0 }
         let to = if i == z.block { z.at } else { b.text.len() }
         let whole = from == 0 && to == b.text.len()
-        if !whole || (a.block == z.block && !b.kind.is_source()) {
+        if b.kind is .Table && whole { out.push(b.source()) }
+        else if b.kind is .Table {
+            // Part of a table is its cells' text, as a spreadsheet would copy it.
+            let end = b.text.len()
+            cut(mut b, to, end)
+            cut(mut b, 0, from)
+            out.push(writer.doc.inline_md(b.text, b.marks, b.math))
+            continue
+        } else if !whole || (a.block == z.block && !b.kind.is_source()) {
             let end = b.text.len()
             cut(mut b, to, end)
             cut(mut b, 0, from)
             if !whole || a.block == z.block { b.pre = "" }
             b.dirty = true
         }
-        out.push(if b.kind is .Head(0) { b.text } else { b.source() })
+        if !(b.kind is .Table) { out.push(if b.kind is .Head(0) { b.text } else { b.source() }) }
         if i < z.block { out.push(if newlines(b.gap) == 0 { "\n\n" } else { b.gap }) }
+    }
+    out
+}
+
+/// The selected text as it reads, without marks.
+pub fn Ed.selected_text(e: Ed) -> str {
+    let a = e.sel.first()
+    let z = e.sel.last()
+    let out = ""
+    for i in a.block..z.block + 1 {
+        let b = e.doc.blocks[i]
+        if i > a.block { out.push(if b.kind.is_list() || b.kind is .Line { "\n" } else { "\n\n" }) }
+        out.push(b.text[if i == a.block { a.at } else { 0 }..if i == z.block { z.at } else { b.text.len() }])
     }
     out
 }
@@ -716,7 +925,14 @@ priv fn Ed.spans(e: Ed) -> Vec<(u64, u64, u64)> {
         if e.doc.blocks[i].kind.is_source() || e.doc.blocks[i].kind is .Head(0) | .Line { continue }
         let from = if i == a.block { a.at } else { 0 }
         let to = if i == z.block { z.at } else { e.doc.blocks[i].text.len() }
-        if to > from { out.push((i, from, to)) }
+        if e.doc.blocks[i].kind is .Table {
+            // A style never runs across two cells.
+            for (low, high) in e.doc.blocks[i].cells() {
+                let f = if low > from { low } else { from }
+                let t = if high < to { high } else { to }
+                if t > f { out.push((i, f, t)) }
+            }
+        } else if to > from { out.push((i, from, to)) }
     }
     out
 }
@@ -792,11 +1008,46 @@ pub fn Ed.link(e: Ed) -> Option<(u64, u64, u64, str)> {
     .None
 }
 
+/// An address as it stands in markdown: in angle brackets when spaces or brackets would end it early.
+pub fn target(href: str) -> str {
+    let url = href.trim()
+    if url.starts_with("<") { return url.clone() }
+    let at = url.find(" ") ?? url.len()
+    // `address "title"` stays as it is.
+    let rest = url[at..url.len()].trim()
+    let named = rest.len() > 1 && rest.starts_with("\"") && rest.ends_with("\"")
+    let deep: i64 = 0
+    let odd = false
+    for i in 0..if named { at } else { url.len() } {
+        if url.byte(i) == '(' { deep += 1 }
+        if url.byte(i) == ')' { deep -= 1; if deep < 0 { odd = true } }
+    }
+    if deep != 0 || odd || (rest != "" && !named) { if named { "<${url[0..at]}> $rest" } else { "<$url>" } } else { url.clone() }
+}
+
+/// The address alone, without its title and angle brackets.
+pub fn address(href: str) -> str {
+    let t = href.trim()
+    if t.starts_with("<") { return t[1..t.find(">") ?? t.len()].clone() }
+    t[0..t.find(" ") ?? t.len()].clone()
+}
+
 /// Links the selection, or changes the link the caret is in. An empty `href` removes the link.
 pub fn Ed.set_link(mut e: Ed, href: str) {
     let sel = e.sel
     if e.link() is .Some((block, from, to, _)) { e.sel = Sel { anchor: Pos { block, at: from }, head: Pos { block, at: to } } }
-    if !e.sel.is_empty() { e.restyle(.Link, !href.is_empty(), href) }
+    if e.sel.is_empty() {
+        // With nothing selected, the address itself becomes the text.
+        if href.is_empty() { return }
+        let p = sel.head
+        let b = e.doc.blocks[p.block].clone()
+        put(mut b, p.at, href, [])
+        b.marks.push(writer.doc.Mark { from: p.at, to: p.at + href.len(), kind: .Link, href: target(href) })
+        e.settle()
+        e.change(p.block, p.block + 1, [move b], Sel.at(Pos { block: p.block, at: p.at + href.len() }), .Alone)
+        return
+    }
+    e.restyle(.Link, !href.is_empty(), target(href))
     e.sel = sel
 }
 
@@ -810,11 +1061,11 @@ pub fn Ed.set_kind(mut e: Ed, kind: writer.doc.Kind) {
     let n: u64 = 1
     for i in lo..hi {
         let b = e.doc.blocks[i].clone()
-        if !b.kind.is_source() && !(b.kind is .Head(0) | .Line) { retype(mut b, to); if to is .Number { b.pre = "$n. "; n += 1 } }
+        if !b.kind.is_solid() && !(b.kind is .Head(0) | .Line) { retype(mut b, to); if to is .Number { b.pre = "$n. "; n += 1 } }
         fresh.push(move b)
     }
     // Lists stand together, other blocks apart.
-    for i in 0..fresh.len() { if i + 1 < fresh.len() { fresh[i].gap = if to.is_list() { "\n" } else { "\n\n" } } }
+    for i in 0..fresh.len() { if i + 1 < fresh.len() { fresh[i].gap = if to.is_list() && !fresh[i].kind.is_solid() && !fresh[i + 1].kind.is_solid() { "\n" } else if to is .Quote && fresh[i].kind is .Quote && fresh[i + 1].kind is .Quote { "\n>\n" } else { "\n\n" } } }
     let sel = e.sel
     e.change(lo, hi, move fresh, sel, .Alone)
 }
@@ -829,23 +1080,51 @@ pub fn Ed.insert_source(mut e: Ed, text: str, kind: writer.doc.Kind) {
     e.change(lo, if empty { lo + 1 } else { lo }, [move b, empty_para()], Sel.at(Pos { block: lo + 1, at: 0 }), .Alone)
 }
 
-/// Replaces the whole body, for edits made in the markdown view.
-pub fn Ed.set_body(mut e: Ed, text: str) {
-    let (lead, blocks) = writer.doc.parse_blocks(text)
-    let n = e.doc.blocks.len()
-    if blocks.len() == 0 { blocks.push(empty_para()) }
-    let tail = blocks[blocks.len() - 1].gap.clone()
-    e.doc.lead = move lead
+/// Takes over a post edited as plain text: its front matter, its title and, when given, its whole
+/// text. One undo puts all of it back.
+pub fn Ed.set_post(mut e: Ed, front: str, title: str, text: Option<str>) {
+    let had = (e.doc.front.clone(), e.doc.lead.clone())
+    let head = e.doc.blocks[0].clone()
+    if head.text != title { head.text = title.clone(); head.marks = [] }
+    // The front matter holds the new title already.
+    head.dirty = false
+    let fresh: Vec<writer.doc.Block> = [move head]
+    let hi: u64 = 1
+    let tail: Option<str> = .None
+    e.doc.front = front.clone()
+    e.doc.math = writer.doc.has_math(front)
+    if text is .Some(t) {
+        let (lead, blocks) = writer.doc.parse_blocks(t, e.doc.math)
+        if blocks.len() == 0 { blocks.push(empty_para()) }
+        tail = .Some(blocks[blocks.len() - 1].gap.clone())
+        e.doc.lead = move lead
+        for b in move blocks { fresh.push(move b) }
+        hi = e.doc.blocks.len()
+    }
     let sel = e.sel
-    let from: u64 = if e.doc.blocks[0].kind is .Head(0) { 1 } else { 0 }
-    e.change(from, n, move blocks, sel, .Alone)
+    e.settle()
+    e.change(0, hi, move fresh, sel, .Alone)
     let last = e.doc.blocks.len() - 1
-    e.doc.blocks[last].gap = move tail
+    if tail is .Some(t) { e.doc.blocks[last].gap = t.clone() }
+    let top = e.undo.len() - 1
+    e.undo[top].head = .Some(had)
+}
+
+/// Works out the colours of a page of plain lines again.
+pub fn Ed.recolour(mut e: Ed) {
+    if !(e.doc.blocks[0].kind is .Line) { return }
+    let lines: Vec<str> = [b.text.clone() for b in e.doc.blocks]
+    let all = writer.colour.contexts(lines.view_of())
+    let changed = false
+    for i in 0..all.len() { if e.doc.blocks[i].pre != all[i] { changed = true } }
+    if !changed { return }
+    e.rev += 1
+    for i in 0..all.len() { if e.doc.blocks[i].pre != all[i] { e.doc.blocks[i].pre = all[i].clone(); e.ids += 1; e.doc.blocks[i].rev = e.rev } }
 }
 
 /// Replaces blocks `lo..hi` with the blocks of `text`, as one undo step.
 pub fn Ed.put_blocks(mut e: Ed, lo: u64, hi: u64, text: str) {
-    let (_, blocks) = writer.doc.parse_blocks(text.trim())
+    let (_, blocks) = writer.doc.parse_blocks(text.trim(), e.doc.math)
     if blocks.len() == 0 { return }
     let last = blocks.len() - 1
     blocks[last].gap = e.doc.blocks[hi - 1].gap.clone()
@@ -853,6 +1132,36 @@ pub fn Ed.put_blocks(mut e: Ed, lo: u64, hi: u64, text: str) {
     let end = Pos { block: lo + last, at: blocks[last].text.len() }
     e.settle()
     e.change(lo, hi, move blocks, Sel.at(end), .Alone)
+}
+
+/// Puts the blocks of `text` after the caret's block, or in the place of an empty one.
+pub fn Ed.insert_blocks(mut e: Ed, text: str) {
+    let (_, blocks) = writer.doc.parse_blocks(text.trim(), e.doc.math)
+    if blocks.len() == 0 { return }
+    for b in mut blocks { b.dirty = true }
+    let last = blocks.len() - 1
+    blocks[last].gap = "\n\n"
+    let p = e.sel.last()
+    let here = e.doc.blocks[p.block].clone()
+    let empty = here.text.trim().is_empty() && here.kind is .Para
+    let lo = if empty { p.block } else { p.block + 1 }
+    let hi = if empty { lo + 1 } else { lo }
+    // Writing goes on below what came in.
+    if hi >= e.doc.blocks.len() { blocks.push(empty_para()) }
+    e.settle()
+    e.change(lo, hi, move blocks, Sel.at(Pos { block: lo + last + 1, at: 0 }), .Alone)
+}
+
+/// Removes blocks `lo..hi`. A post never loses its last block.
+pub fn Ed.drop_blocks(mut e: Ed, lo: u64, hi: u64) {
+    let titled = e.doc.blocks[0].kind is .Head(0)
+    let left = e.doc.blocks.len() - (hi - lo)
+    e.settle()
+    if left == 0 || (titled && left == 1) { e.change(lo, hi, [empty_para()], Sel.at(Pos { block: lo, at: 0 }), .Alone); return }
+    // The caret goes to the end of what stands above, or to the start of what comes next.
+    let up = lo > 0 && !(e.doc.blocks[lo - 1].kind is .Head(0))
+    let at = if up { Pos { block: lo - 1, at: e.doc.blocks[lo - 1].text.len() } } else { Pos { block: lo, at: 0 } }
+    e.change(lo, hi, [], Sel.at(at), .Alone)
 }
 
 /// Replaces `text[from..to]` of one block, keeping the styles there.
@@ -891,9 +1200,9 @@ pub fn Ed.footnote(mut e: Ed, n: u64, note: str) -> bool {
         at = e.doc.blocks[k].text.len()
     }
     let first = e.doc.blocks[k].clone()
-    if !(first.kind is .Para | .Quote | .Bullet | .Number | .Head(_)) || first.kind is .Head(0) || at == 0 { return false }
+    if !(first.kind is .Para | .Quote | .Bullet | .Number | .Head(_) | .Table) || first.kind is .Head(0) || at == cell_at(first, at).0 { return false }
     let from = at
-    while from > 0 && first.text.byte(from - 1) == ' ' { from -= 1 }
+    while from > cell_at(first, from).0 && first.text.byte(from - 1) == ' ' { from -= 1 }
     cut(mut first, from, at)
     let label = "[^$n]"
     put(mut first, from, label, [])
@@ -922,21 +1231,22 @@ pub fn Ed.body(e: Ed) -> str {
     out
 }
 
-/// Every place `what` occurs, ignoring the case of ASCII letters.
+/// Every place `what` occurs, in capitals or not.
 pub fn Ed.find(e: Ed, what: str) -> Vec<(u64, u64, u64)> {
     let out: Vec<(u64, u64, u64)> = []
-    let n = what.len()
-    if n == 0 { return out }
+    let want = std.text.lower(what)
+    if want == "" { return out }
     for i in 0..e.doc.blocks.len() {
+        if e.doc.blocks[i].folds() { continue }
+        let text = std.text.lower(e.doc.blocks[i].text)
+        // A few letters change their length in lower case; then only the exact words are found.
+        let what = if text.len() == e.doc.blocks[i].text.len() { want.clone() } else { text = e.doc.blocks[i].text.clone(); what.clone() }
         let at: u64 = 0
-        let len = e.doc.blocks[i].text.len()
-        while at + n <= len {
-            let same = true
-            for k in 0..n { if lower(e.doc.blocks[i].text.byte(at + k)) != lower(what.byte(k)) { same = false; break } }
-            if same { out.push((i, at, at + n)); at += n } else { at += 1 }
+        while true {
+            let k = text.find_from(what, at) ?? break
+            out.push((i, k, k + what.len()))
+            at = k + what.len()
         }
     }
     out
 }
-
-fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }

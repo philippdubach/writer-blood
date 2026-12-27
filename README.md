@@ -1,6 +1,6 @@
 # Writer Blood
 
-This is an early test of [Blood](https://blood-lang.org), a new programming language. It is a Mac editor for the Markdown posts of [philippdubach.com](https://philippdubach.com). Some functions are missing, and you can find errors.
+This is an early test of [Blood](https://blood-lang.org), a new programming language. It is a Mac editor for the Markdown posts of [philippdubach.com](https://philippdubach.com). It has the functions of the main app, but you can find errors.
 
 The main app is Writer. It is still private, and I will release it as open source soon. [Read more about Writer](https://philippdubach.com/posts/writer-hugo-blog-editor/).
 
@@ -24,7 +24,9 @@ This command builds the app and copies it to `~/Applications`.
 
 ## Use Claude
 
-To check or rewrite text with Claude, write your own instructions. Put `check.md`, `rewrite.md` and `style.md` in `~/.config/post-editor/prompts`. The app reads the API key from `ANTHROPIC_API_KEY` or from the macOS Keychain. Each request costs money.
+To check or rewrite text with Claude, write your own instructions. Put `check.md`, `rewrite.md` and `style.md` in `~/.config/post-editor/prompts`. To store an API key in the macOS Keychain, copy the key and use the button in Settings. If the Keychain has no key, the app reads `ANTHROPIC_API_KEY`. Each request costs money.
+
+The AI check uses Pangram. It needs a key too, from Settings or from `PANGRAM_API_KEY`.
 
 ## Licence
 

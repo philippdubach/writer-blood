@@ -47,6 +47,10 @@ fn window(move a: writer.app.App, first: str, steps: Vec<str>) -> u8 needs { std
     sweep_old_dirs(a.dir)
     for (face, name) in writer.host.FONTS { r.font(face, name) }
     a.recall()
+    if steps.len() > 0 && steps[0].starts_with("window ") {
+        let size = steps[0].split(" ")
+        if size.len() == 3 { a.first_w = (std.num.parse_f64(size[1]) ?? 1180.0).to_f32(); a.first_h = (std.num.parse_f64(size[2]) ?? 820.0).to_f32() }
+    }
     let started = false
     let step: u64 = 0
     let turns: u64 = 0
@@ -64,7 +68,8 @@ fn window(move a: writer.app.App, first: str, steps: Vec<str>) -> u8 needs { std
                 let line = steps[step].clone()
                 // A step that starts with "@" is timed: until its result is drawn, and the part spent in `App.update`.
                 if line.starts_with("@") { line = line[1..line.len()].clone(); a.spent = 0; at = std.sys.Clock.wall().ns }
-                if line == "clock" { std.sys.Stdio.eprintln("${std.sys.Clock.wall().ns} clock") }
+                if line == "dark" { a.night = true; a.dark = true }
+                else if line == "clock" { std.sys.Stdio.eprintln("${std.sys.Clock.wall().ns} clock") }
                 else if line.starts_with("open ") { let _ = r.send(mut a, ui.app.MAIN, .Open { file: line[5..line.len()].clone() }, on) }
                 else { writer.script.run(a.host, line) }
                 step += 1
@@ -87,8 +92,8 @@ fn on(mut a: writer.app.App, move msg: writer.app.Msg, mut c: ui.Cmds<writer.app
 }
 
 fn shell(a: writer.app.App, mut s: ui.app.Shell<ui.app.Main, writer.app.Msg>) {
-    s.window_with(ui.app.MAIN, "Writer", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: 1180.0, h: 820.0 }, min: .Some(ui.app.Size { w: 760.0, h: 460.0 }), toolbar: .Unified { sidebar_w: a.side_w() }, close: .Ask }
+    s.window_with(ui.app.MAIN, a.window_title(), ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: a.first_w, h: a.first_h }, min: .Some(ui.app.Size { w: 640.0, h: 480.0 }), toolbar: .Unified { sidebar_w: a.side_w() }, close: .Ask }
         theme: if a.dark { .Dark } else { .Light }
         capacity: 8192
     })

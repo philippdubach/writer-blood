@@ -3,7 +3,7 @@
 namespace writer.jobs
 
 @derive(Eq, Show)
-pub enum Kind { Pull, State, Publish, Keys, Rewrite, Check, Detect, Picture { name: str }, Preview }
+pub enum Kind { Pull, State, Publish, Keys, Rewrite, Check, Detect, Picture { name: str }, Preview, SetKey { which: u64 } }
 
 pub struct Job {
     pub kind: Kind
@@ -12,16 +12,26 @@ pub struct Job {
     pub pid: u64
 }
 
-/// Starts `program args..` and leaves it running. `folder` is where it runs.
-pub fn start(base: str, kind: Kind, folder: str, program: str, args: Vec<str>) -> Option<Job> needs { std.sys.Process } {
+/// Starts `program args..` and leaves it running. `folder` is where it runs. A `secret` goes to its
+/// standard input, so it shows in no list of processes and lies in no file.
+pub fn start(base: str, kind: Kind, folder: str, program: str, args: Vec<str>, secret: str) -> Option<Job> needs { std.sys.Process } {
     // The shell only sets up the files and goes, so no zombie stays behind when the job ends.
     let c = std.sys.command("/bin/sh")
-    for a in ["-c", "cd \"$$1\" && shift && { \"$$@\" >\"$$0.out\" 2>\"$$0.err\" </dev/null & echo $$!; }"] { std.sys.arg(mut c, a) }
+    let from = if secret == "" { "</dev/null" } else { "<&3 3<&-" }
+    for a in ["-c", "exec 3<&0; cd \"$$1\" && shift && { \"$$@\" >\"$$0.out\" 2>\"$$0.err\" $from & echo $$!; }"] { std.sys.arg(mut c, a) }
     std.sys.arg(mut c, base)
     std.sys.arg(mut c, folder)
     std.sys.arg(mut c, program)
     for a in args { std.sys.arg(mut c, a) }
-    let o = try { std.sys.Process.run_status(c)? } catch { _ => return .None }
+    let o = try {
+        if secret == "" { std.sys.Process.run_status(c)? } else {
+            let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+            let fed = try { child.write_all(secret)?; true } catch { _ => false }
+            child.close_stdin()
+            let _ = fed
+            child.close()?
+        }
+    } catch { _ => return .None }
     let pid = std.num.parse_u64(o.stdout.trim()) ?? return .None
     .Some(Job { kind: kind.clone(), base: base.clone(), pid })
 }

@@ -47,3 +47,26 @@ test "a check's lines become issues" {
     let at = writer.claude.locate("It’s fine", "It's")
     assert at == .Some((0, 6))
 }
+
+test "an answer goes back with its thinking, unless the model changed after it" {
+    let start = "data: {\"type\":\"content_block_start\",\"content_block\":"
+    let stop = "data: {\"type\":\"content_block_stop\"}\n"
+    let think = "$start{\"type\":\"thinking\",\"thinking\":\"\"}}\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Hm.\"}}\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"signature_delta\",\"signature\":\"S1\"}}\n$stop"
+    let said = "$start{\"type\":\"text\",\"text\":\"\"}}\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Yes\"}}\n$stop"
+    let one = writer.claude.answer("$think$said")
+    assert one.raw == "{\"type\":\"thinking\",\"thinking\":\"Hm.\",\"signature\":\"S1\"},{\"type\":\"text\",\"text\":\"Yes\"}"
+    let two = writer.claude.answer("$think$start{\"type\":\"fallback\"}}\n$stop$said")
+    assert two.raw == "{\"type\":\"fallback\"},{\"type\":\"text\",\"text\":\"Yes\"}"
+    let body = writer.claude.json(writer.claude.body("m", "low", "", [writer.claude.Turn { mine: false, parts: [], raw: one.raw }]))
+    assert writer.claude.text_of(writer.claude.list_of(writer.claude.list_of(body, "messages")[0], "content")[0], "signature") == "S1"
+}
+
+fn line(unit: str, category: str, words: str) -> str { "{\"unit\":\"$unit\",\"category\":\"$category\",\"type\":\"T\",\"original\":\"$words\",\"replacement\":\"x\"}\n" }
+
+test "only suggestions for the asked units stay" {
+    let r = writer.claude.report("${line("u1", "clarity", "one")}${line("u2", "clarity", "two")}${line("u2", "poetry", "two")}${line("u2", "flow", "gone")}${line("u9", "flow", "two")}", true)
+    r.fit([(41, "one"), (77, "It is two.")], [2])
+    assert r.issues.len() == 1
+    assert r.issues[0].block == 77
+    assert r.dropped == 4
+}

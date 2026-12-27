@@ -17,17 +17,21 @@ pub struct Look {
     pub new: ui.Color
     pub old: ui.Color
     pub bad: ui.Color
+    pub dark: bool
 }
+
+/// The colours of the markdown view, in the order of writer.colour: light, then dark.
+const MD: [(u32, u32); 8] = [(0, 0), (0x737373, 0xa3a3a3), (0xc2410c, 0xfb923c), (0x2563eb, 0x93c5fd), (0x0369a1, 0x7dd3fc), (0xa3a3a3, 0x737373), (0x0f766e, 0x5eead4), (0x7c3aed, 0xc4b5fd)]
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
 pub fn look(dark: bool) -> Look {
     if dark {
         Look { paper: rgb(0x181818), side: rgb(0x1f1f1f), raised: rgb(0x242424), text: rgb(0xbdbdbd), heading: rgb(0xf0f0f0), muted: rgb(0xa7a7a7)
-            line: rgb(0x393939), chip: rgb(0x262626), select: rgb(0x3a4a5e), hover: rgb(0x2f2f2f), hit: rgb(0x5c4d12), new: rgb(0x1f3d2a), old: rgb(0x452424), bad: rgb(0xfb9890) }
+            line: rgb(0x393939), chip: rgb(0x262626), select: rgb(0x3a4a5e), hover: rgb(0x2f2f2f), hit: rgb(0x5c4d12), new: rgb(0x1f3d2a), old: rgb(0x452424), bad: rgb(0xfb9890), dark }
     } else {
         Look { paper: rgb(0xffffff), side: rgb(0xf7f7f6), raised: rgb(0xffffff), text: rgb(0x4a4a4a), heading: rgb(0x1a1a1a), muted: rgb(0x686868)
-            line: rgb(0xdedede), chip: rgb(0xf5f5f4), select: rgb(0xcfe2fb), hover: rgb(0xf0f0ef), hit: rgb(0xfdeea9), new: rgb(0xd9f0e0), old: rgb(0xfbe4e4), bad: rgb(0xb42318) }
+            line: rgb(0xdedede), chip: rgb(0xf5f5f4), select: rgb(0xcfe2fb), hover: rgb(0xf0f0ef), hit: rgb(0xfdeea9), new: rgb(0xd9f0e0), old: rgb(0xfbe4e4), bad: rgb(0xb42318), dark }
     }
 }
 
@@ -77,7 +81,10 @@ fn tag(mut v: ui.View<Msg>, key: str, text: str, look: ui.Style, w: ui.Sizing) {
 }
 
 /// A square button with one of the Mac's symbols.
-fn icon(mut v: ui.View<Msg>, k: Look, key: str, label: str, symbol: str, lit: bool, move msg: Msg) {
+fn icon(mut v: ui.View<Msg>, k: Look, key: str, label: str, symbol: str, lit: bool, move msg: Msg) { icon_dot(mut v, k, key, label, symbol, lit, .None, move msg) }
+
+/// The same with a small dot at its corner, which says that something waits or runs.
+fn icon_dot(mut v: ui.View<Msg>, k: Look, key: str, label: str, symbol: str, lit: bool, mark: Option<ui.Color>, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 } }) { mut v =>
         let st = v.style(ui.Style { font: ui.Font.sized(0.0, PLAIN), bg: .Some(if lit { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover), radius: 7.0 })
         v.button_box("action", label, .Fill, .Fill, st, move msg)
@@ -85,6 +92,10 @@ fn icon(mut v: ui.View<Msg>, k: Look, key: str, label: str, symbol: str, lit: bo
         v.col("over", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
             v.system_symbol("icon", symbol, 18.0, 14.0, MEDIUM, ui.IconTint.Color { color: if lit { k.heading } else { k.muted } })
+        }
+        if mark is .Some(c) {
+            let at = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 4.0 } })
+            v.col("mark", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v => v.decorative(); dot(mut v, "dot", 6.0, c) }
         }
     }
 }
@@ -126,6 +137,12 @@ fn rule(mut v: ui.View<Msg>, key: str, k: Look) {
     v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
 }
 
+/// The text size changes with a panel open too.
+fn zoom_keys(mut v: ui.View<Msg>) {
+    let all: Vec<u32> = ['+', '=', '-', '0']
+    for ch in all { if chord(ch, ui.Mods { cmd: true }) is .Some(cmd) { v.key(.Char { ch }, ui.Mods { cmd: true }, .Do { cmd }) } }
+}
+
 /// What lies behind a panel: nothing, a sheet of glass that catches a click outside, or a shade.
 @derive(Copy, Eq)
 pub enum Behind { Open, Glass, Shade }
@@ -140,9 +157,11 @@ fn float(mut v: ui.View<Msg>, k: Look, key: str, x: f32, y: f32, w: f32, pad: f3
             v.key(.Enter, ui.Mods {}, .Go)
             v.key(.Enter, ui.Mods { cmd: true }, .Go)
             v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Do { cmd: .Quit })
+            zoom_keys(mut v)
             let shade = v.style(ui.Style { bg: .Some(if behind is .Shade { rgb(0x000000).with_alpha(0.22) } else { ui.Color.clear() }) })
             v.rect("behind", ui.Box { style: shade, w: .Fill, h: .Fill })
-            v.on_click(Msg.Shut)
+            // A dialog closes only by its buttons and Escape: a stray click must not lose what was typed.
+            if behind is .Glass { v.on_click(Msg.Shut) }
             v.decorative()
         }
         v.row("across", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
@@ -158,7 +177,7 @@ fn float(mut v: ui.View<Msg>, k: Look, key: str, x: f32, y: f32, w: f32, pad: f3
 /// The panel's text field.
 fn line_field(mut v: ui.View<Msg>, k: Look, label: str, value: str) {
     let id = v.scope_id().child("text")
-    let st = v.style(ui.Style { font: ui.Font.sized(13.5, PLAIN), color: .Some(k.heading), bg: .Some(k.paper), border_w: 1.0, border: .Some(k.line), radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), focus_for: id })
+    let st = v.style(ui.Style { font: ui.Font.sized(13.5, PLAIN), color: .Some(if value == "" { k.muted } else { k.heading }), caret_ink: .Some(k.heading), bg: .Some(k.paper), border_w: 1.0, border: .Some(k.line), radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), focus_for: id })
     v.field("text", label, value, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }) { move text => Msg.Field { text } }
 }
 

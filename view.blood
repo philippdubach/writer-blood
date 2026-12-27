@@ -2,7 +2,7 @@
 namespace writer.app
 
 fn tone(k: Look, t: writer.layout.Tone) -> ui.Color {
-    match t { .Text => k.text, .Heading | .Link | .Added => k.heading, .Muted | .Source | .Removed => k.muted }
+    match t { .Text => k.text, .Heading | .Link | .Added => k.heading, .Muted | .Source | .Removed => k.muted, .Md(n) => { let (light, dark) = MD[n.to_u64()]; rgb(if k.dark { dark } else { light }) } }
 }
 
 /// Paints the lines of `l` whose block corner is at `x`, `y`.
@@ -15,7 +15,7 @@ fn paint_block(mut v: ui.View<Msg>, k: Look, l: writer.layout.Laid, text: str, x
             let from = if s.from > line.from { s.from } else { line.from }
             let to = if s.to < line.to { s.to } else { line.to }
             if to <= from { continue }
-            let left = x + l.x + l.pos[from] - start
+            let left = x + l.x + line.x + l.pos[from] - start
             let wide = l.pos[to] - l.pos[from]
             let base = top + line.base
             v.paint_text(text[from..to], ui.PaintText {
@@ -35,7 +35,7 @@ fn spans_of(l: writer.layout.Laid, from: u64, to: u64, x: f32, y: f32) -> Vec<(f
         let t = if to < line.to { to } else { line.to }
         if t <= f { continue }
         let top = y + l.top + line.y
-        out.push((x + l.x + l.pos[f] - l.pos[line.from], top, l.pos[t] - l.pos[f], top + line.base))
+        out.push((x + l.x + line.x + l.pos[f] - l.pos[line.from], top, l.pos[t] - l.pos[f], top + line.base))
     }
     out
 }
@@ -66,44 +66,36 @@ pub fn category_color(name: str) -> ui.Color {
 }
 
 /// Everything behind the text of block `i`, whose corner is at `x`, `y`.
-fn paint_under(mut v: ui.View<Msg>, a: App, k: Look, i: u64, x: f32, y: f32) {
+fn paint_under(mut v: ui.View<Msg>, a: App, k: Look, flags: Vec<(u64, writer.worker.Flag)>, i: u64, x: f32, y: f32) {
     let l = a.page.laid[i]
     let b = a.ed.block(i)
     let col = a.column()
     if a.check_open {
         // Paragraphs that Pangram took for machine-written.
-        if a.verdict is .Some(d) { for f in d.flagged { if f.id == i { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 12.0, y - 6.0, col + 24.0, l.h + 12.0), fill: rgb(if f.kind == "ai" { 0xdb2777 } else { 0xd97706 }).with_alpha(0.08), radius: 6.0 }) } } }
+        for (at, f) in flags { if at == i { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 12.0, y - 6.0, col + 24.0, l.h + 12.0), fill: rgb(if f.kind == "ai" { 0xdb2777 } else { 0xd97706 }).with_alpha(0.08), radius: 6.0 }) } }
     }
-    if b.kind is .Rule && !(a.focused && a.ed.sel.head.block == i) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + l.h / 2.0, col, 1.0), fill: k.line }); return }
     if l.folded {
         let left = x + std.f32.round((col - l.art_w) / 2.0)
-        let name = arg_of(b.text, "src")
-        for p in a.pics { if p.name == name && !(p.state is .Ready) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, y, l.art_w, l.art_h), fill: k.chip, radius: 6.0 }) } }
         let first = a.ed.sel.first().block
         let last = a.ed.sel.last().block
         if !a.ed.sel.is_empty() && i >= first && i <= last { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 4.0, y - 4.0, l.art_w + 8.0, l.art_h + 8.0), fill: k.select, radius: 6.0 }) }
+        paint_card(mut v, a, k, b, l, left, y)
         return
     }
-    if b.kind.is_source() && !(b.kind is .Rule) {
+    if b.kind is .Table {
+        let head = l.cells[b.pre.len() - 1].y1
+        for c in l.cells { if c.x == 0.0 { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + l.top + c.y1 - 1.0, col, 1.0), fill: if c.y1 == head { k.muted.with_alpha(0.6) } else { k.line } }) } }
+    }
+    if b.kind.is_source() {
         v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + l.top - 10.0, col, l.h - l.top + 10.0), fill: k.chip, radius: 6.0 })
     }
-    if b.kind is .Quote { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, l.h), fill: k.line }) }
-    for h in a.hits { if h.0 == i { for (left, top, wide, _) in spans_of(l, h.1, h.2, x, y) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 1.0, top + 3.0, wide + 2.0, l.lines[0].h - 6.0), fill: k.hit, radius: 3.0 }) } } }
-    let first = a.ed.sel.first()
-    let last = a.ed.sel.last()
-    if !a.ed.sel.is_empty() && i >= first.block && i <= last.block {
-        let from = if i == first.block { first.at } else { 0 }
-        let to = if i == last.block { last.at } else { b.text.len() }
-        for line in l.lines {
-            if from > line.to || to < line.from { continue }
-            let f = if from > line.from { from } else { line.from }
-            let t = if to < line.to { to } else { line.to }
-            // A little extra shows that the selection runs on past the end of the line.
-            let more: f32 = if to > line.to || i < last.block { 6.0 } else { 0.0 }
-            let wide = l.pos[t] - l.pos[f] + more
-            if wide > 0.0 { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + l.x + l.pos[f] - l.pos[line.from], y + l.top + line.y, wide, line.h), fill: k.select }) }
-        }
+    if b.kind is .Quote {
+        // The bar goes on through the parts of one quote.
+        let up: f32 = if i > 0 && a.ed.block(i - 1).kind is .Quote { l.before } else { 0.0 }
+        v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - up, 2.0, l.h + up), fill: k.line })
     }
+    for h in a.hits { if h.0 == i { for (left, top, wide, _) in spans_of(l, h.1, h.2, x, y) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 1.0, top + 3.0, wide + 2.0, l.lines[0].h - 6.0), fill: k.hit, radius: 3.0 }) } } }
+    paint_selection(mut v, k, l, a.ed.sel, i, b.text.len(), x, y)
     paint_styles(mut v, k, l, x, y)
     let caret = a.ed.sel.head
     for (from, to) in a.spell.lookup(b.rev) ?? [] {
@@ -125,6 +117,40 @@ fn paint_under(mut v: ui.View<Msg>, a: App, k: Look, i: u64, x: f32, y: f32) {
     }
 }
 
+fn line_at(mut v: ui.View<Msg>, text: str, x: f32, y: f32, size: f32, face: u8, color: ui.Color) { v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, 700.0, size * 1.5), color, font: ui.Font.sized(size, face) }); () }
+
+/// What stands in the place of a block's source: a line, a card or the ground of a picture.
+fn paint_card(mut v: ui.View<Msg>, a: App, k: Look, b: writer.doc.Block, l: writer.layout.Laid, x: f32, y: f32) {
+    if b.kind is .Rule { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + l.h / 2.0, l.art_w, 1.0), fill: k.line }); return }
+    if b.kind is .Image {
+        let name = writer.doc.arg_of(b.text, "src")
+        for p in a.pics {
+            if p.name != name { continue }
+            if p.state is .Ready { if !a.unframed(b) { v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, y - 1.0, l.art_w + 2.0, l.art_h + 2.0), fill: k.line }) }; return }
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, l.art_w, l.art_h), fill: k.chip, radius: 4.0 })
+            if p.state is .Missing { line_at(mut v, "Picture $name not found", x + 14.0, y + 20.0, 13.0, PLAIN, k.muted) }
+            return
+        }
+        return
+    }
+    match writer.doc.card_of(b.text) {
+        "readnext" => {
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, l.art_h), fill: k.line })
+            line_at(mut v, "RELATED", x + 18.0, y + 2.0, 11.5, PLAIN, k.muted)
+            line_at(mut v, writer.doc.arg_of(b.text, "slug"), x + 18.0, y + 20.0, 16.5, writer.layout.SERIF, k.heading)
+        }
+        "disclaimer" => {
+            let kind = writer.doc.arg_of(b.text, "type")
+            line_at(mut v, "Disclaimer:", x + 0.0, y + 2.0, 13.0, SEMI, k.muted)
+            line_at(mut v, "the standard ${if kind == "" { "finance" } else { kind }} disclaimer appears here.", x + 78.0, y + 2.0, 13.0, PLAIN, k.muted)
+        }
+        _ => {
+            v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, l.art_w, l.art_h), fill: k.chip, radius: 6.0 })
+            line_at(mut v, "Newsletter sign-up form", x + 14.0, y + 12.0, 13.0, PLAIN, k.muted)
+        }
+    }
+}
+
 fn draw_page(mut v: ui.View<Msg>, a: App, k: Look) {
     let paper = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
     v.stack("page", ui.Box { style: paper, w: .Fill, h: .Fill }) { mut v =>
@@ -134,7 +160,8 @@ fn draw_page(mut v: ui.View<Msg>, a: App, k: Look) {
         let n = a.page.laid.len()
         let i = first
         let caret = a.ed.sel.head
-        while i < n && top + a.page.tops[i] < a.view_h() { paint_under(mut v, a, k, i, x, top + a.page.tops[i]); i += 1 }
+        let flags = if a.check_open { a.flags() } else { Vec.new() }
+        while i < n && top + a.page.tops[i] < a.view_h() { paint_under(mut v, a, k, flags, i, x, top + a.page.tops[i]); i += 1 }
         if caret.block < n {
             let (cx, cy, ch) = a.page.caret(caret)
             let b = a.ed.block(caret.block)
@@ -151,8 +178,21 @@ fn draw_page(mut v: ui.View<Msg>, a: App, k: Look) {
             let l = a.page.laid[j]
             let b = a.ed.block(j)
             let y = top + a.page.tops[j]
-            if j == 0 && b.kind is .Head(0) { v.paint_text(pretty(a.date), ui.PaintText { at: ui.Rect.new(x, y + l.h + 8.0, 300.0, 18.0), color: k.muted, font: ui.Font.sized(12.5, PLAIN) }) }
-            if l.folded || (b.kind is .Rule && !(a.focused && caret.block == j)) { continue }
+            if j == 0 && b.kind is .Head(0) {
+                let font = ui.Font.sized(12.5, PLAIN)
+                let day = pretty(a.date)
+                v.paint_text(day, ui.PaintText { at: ui.Rect.new(x, y + l.h + 8.0, 300.0, 18.0), color: k.muted, font })
+                let at = x + if day == "" { 0.0 } else { v.measure_text(day, font) + 12.0 }
+                for (name, on, c) in [("Draft", a.draft, 0xd97706u32), ("Unlisted", a.unlisted, 0x71717au32)] {
+                    if !on { continue }
+                    let small = ui.Font.sized(11.0, MEDIUM)
+                    let wide = v.measure_text(name, small) + 14.0
+                    v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, y + l.h + 7.0, wide, 18.0), fill: rgb(c).with_alpha(0.14), radius: 9.0 })
+                    v.paint_text(name, ui.PaintText { at: ui.Rect.new(at + 7.0, y + l.h + 9.0, wide, 16.0), color: rgb(c), font: small })
+                    at += wide + 6.0
+                }
+            }
+            if l.folded { continue }
             let mark = match b.kind { .Bullet => "•", .Number | .Foot => b.pre.trim(), _ => "" }
             if mark != "" {
                 let asc = if l.segs.len() > 0 { l.segs[0].asc } else { 14.0 }
@@ -180,13 +220,14 @@ fn draw_page(mut v: ui.View<Msg>, a: App, k: Look) {
         // above the page's edge is pushed up by its own height.
         for j in first..i {
             let l = a.page.laid[j]
-            if l.art_h <= 0.0 { continue }
+            if l.art_h <= 0.0 || !(l.kind is .Image) { continue }
             let y = top + a.page.tops[j]
-            let name = arg_of(a.ed.block(j).text, "src")
+            let name = writer.doc.arg_of(a.ed.block(j).text, "src")
             for p in a.pics {
                 if p.name != name || !(p.state is .Ready) || y + l.art_h <= 1.0 { continue }
                 v.col_at("art", j, ui.Box { w: .Fill, h: .Fixed { pt: y + l.art_h }, justify: .End, pad: ui.Insets { left: x + std.f32.round((a.column() - l.art_w) / 2.0) } }) { mut v =>
-                    v.image("picture", ui.Size { w: l.art_w, h: l.art_h }, ui.ImageId { raw: p.id.to_u32() })
+                    let st = v.style(ui.Style { opacity: if a.dark { 0.88 } else { 1.0 } })
+                    v.image_styled("picture", ui.Size { w: l.art_w, h: l.art_h }, ui.ImageId { raw: p.id.to_u32() }, st)
                 }
                 break
             }
@@ -194,7 +235,7 @@ fn draw_page(mut v: ui.View<Msg>, a: App, k: Look) {
     }
     v.on_input({ move e => match e.kind {
         .Mods | .KeyUp { .. } => .Pass
-        .Key { key, .. } => if key is .Escape || key is .F { .. } || (key is .Tab && a.show is .Rich && a.slash().len() == 0) { .Pass } else { .Send(Msg.Page { e: move e }) }
+        .Key { key, .. } => if key is .Escape || key is .F { .. } || (key is .Tab && a.show is .Rich && a.slash().len() == 0 && !(a.ed.block(a.ed.sel.head.block).kind is .Table)) { .Pass } else { .Send(Msg.Page { e: move e }) }
         _ => .Send(Msg.Page { e: move e })
     } })
 }
@@ -239,6 +280,9 @@ fn draw_side(mut v: ui.View<Msg>, a: App, k: Look) {
                             if p.unlisted { dot(mut v, "unlisted", 7.0, rgb(0xa1a1aa)) }
                         }
                         v.on_click(Msg.Open { file: p.file.clone() })
+                        if title != p.title || p.draft || p.unlisted {
+                            v.on_input({ move e => match e.kind { .Move => .Send(Msg.Over { i: .Some(i), y: e.rect.y }), .Leave => .Send(Msg.Over { i: .None, y: 0.0 }), _ => .Pass } })
+                        }
                     }
                 }
             }
@@ -258,43 +302,64 @@ pub fn count_line(a: App) -> str {
     let n = a.stats
     let part = a.part
     let unit = match a.prefs.count { "characters" => "characters", "paragraphs" => "paragraphs", "reading" => "read", _ => "words" }
+    // One of something has no "s" at the end.
+    let shown = match a.prefs.count { "paragraphs" => n.paragraphs, "characters" => n.characters, "reading" => 0, _ => n.words }
+    if shown == 1 { unit = unit[0..unit.len() - 1].clone() }
     if part is .Some(s) { "${one_count(s, a.prefs.count)} of ${one_count(n, a.prefs.count)} $unit" } else { "${one_count(n, a.prefs.count)} $unit" }
 }
 
 /// The bar's buttons, from left to right: key, label with its shortcut, symbol, command.
+/// The buttons at the right of the bar. A very narrow window drops those that have a shortcut.
 pub fn tools(a: App) -> Vec<(str, str, str, Cmd, bool)> {
-    [
+    let all: Vec<(str, str, str, Cmd, bool)> = [
         ("check", "Grammar and flow (⇧⌘G)", "text.badge.checkmark", .Check, a.check_open)
         ("rewrite", "Rewrite with Claude (⌘J)", "sparkles", .Rewrite, a.panel is .Rewrite)
         ("front", "Front matter", "doc.text", .Front, a.show is .Front)
         ("source", "Markdown (⇧⌘M)", "chevron.left.forwardslash.chevron.right", .Source, a.show is .Source)
-        ("preview", "Preview the blog", "globe", .Preview, a.panel is .Preview)
-        ("publish", "Publish", "icloud.and.arrow.up", .Publish, a.panel is .Publish)
+        ("preview", if a.url != "" { "Preview is running at ${a.url}" } else { "Preview the blog" }, "globe", .Preview, a.panel is .Preview)
+        ("publish", if a.waiting() { "Publish: saved edits wait" } else { "Publish" }, "icloud.and.arrow.up", .Publish, a.panel is .Publish)
         ("settings", "Settings (⌘,)", "gearshape", .Settings, a.panel is .Settings)
     ]
+    if !tiny(a) { return all }
+    [t.clone() for t in all if t.0 != "rewrite" && t.0 != "source" && t.0 != "settings"]
 }
 
 /// Whether saved edits or commits wait to be pushed.
 fn App.waiting(a: App) -> bool { a.git is .Some(g) && (g.files.len() > 0 || g.waiting > 0) }
 
+fn tiny(a: App) -> bool { a.area() < 360.0 }
+
+/// The space between the bar's buttons: none in a window so narrow that Save would not fit.
+fn tool_gap(a: App) -> f32 { if a.area() < 400.0 { 0.0 } else { 2.0 } }
+
 fn draw_bar(mut v: ui.View<Msg>, a: App, k: Look) {
     let bar = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
     // Without the sidebar the Mac's window buttons stand at the left end.
-    v.row("bar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: BAR }, align: .Center, gap: 2.0, pad: ui.Insets { left: if a.prefs.side { 12.0 } else { 88.0 }, right: 14.0 } }) { mut v =>
-        icon(mut v, k, "side", "Show or hide the posts", "sidebar.left", false, .Do { cmd: .Side })
-        icon(mut v, k, "new", "New draft", "square.and.pencil", false, .Do { cmd: .New })
-        if a.file != "" {
+    v.row("bar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: BAR }, align: .Center, gap: tool_gap(a), pad: ui.Insets { left: if !a.prefs.side { 88.0 } else if tool_gap(a) == 0.0 { 5.0 } else { 12.0 }, right: 14.0 } }) { mut v =>
+        if !tiny(a) {
+            icon(mut v, k, "side", "Show or hide the posts", "sidebar.left", false, .Do { cmd: .Side })
+            icon(mut v, k, "new", "New draft", "square.and.pencil", false, .Do { cmd: .New })
+        }
+        let room = a.area()
+        if a.file != "" && room > 520.0 {
             let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(k.muted), hover_color: .Some(k.heading), font: ui.Font.sized(12.5, PLAIN), pad: ui.Insets.xy(8.0, 6.0), radius: 7.0, hover_bg: .Some(k.hover) })
             v.button_box("file", a.name, .Hug, .Fixed { pt: 28.0 }, st, .Do { cmd: .Reveal })
         }
         if a.unsaved { dot(mut v, "unsaved", 7.0, rgb(0xd97706)) }
+        let status = if a.unsaved { "Unsaved changes" } else { a.status }
+        if status != "" && room > 780.0 { v.spacer("before", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }); words(mut v, "status", status, 12.5, PLAIN, k.muted) }
         v.space()
-        if a.show is .Rich && a.file != "" {
+        if !(a.show is .Front) && a.file != "" && room > 420.0 {
             let st = v.style(ui.Style { color: .Some(k.muted), hover_color: .Some(k.heading), font: ui.Font.sized(12.5, PLAIN), pad: ui.Insets.xy(8.0, 6.0), radius: 7.0, bg: .Some(if a.panel is .Stats { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover) })
-            v.button_box("count", count_line(a), .Hug, .Fixed { pt: 28.0 }, st, .Do { cmd: .Stats })
+            // Beside the check there is no room for a long line.
+            let line = count_line(a)
+            if room < 640.0 && a.part is .Some(_) { line = line[0..(line.rfind(" ") ?? line.len())].clone() }
+            v.button_box("count", line, .Hug, .Fixed { pt: 28.0 }, st, .Do { cmd: .Stats })
+            watch(mut v)
         }
         for (key, label, symbol, cmd, lit) in tools(a) {
-            icon(mut v, k, key, label, symbol, lit, .Do { cmd })
+            let mark: Option<ui.Color> = if cmd is .Preview && a.url != "" { .Some(rgb(0x16a34a)) } else if cmd is .Publish && a.waiting() { .Some(rgb(0xd97706)) } else { .None }
+            icon_dot(mut v, k, key, label, symbol, lit, mark, .Do { cmd })
         }
         v.spacer("gap", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
         btn(mut v, k, "save", "Save", if a.unsaved { .Strong } else { .Plain }, a.unsaved, .Do { cmd: .Save })
@@ -304,6 +369,12 @@ fn draw_bar(mut v: ui.View<Msg>, a: App, k: Look) {
 /// The names of the bar's buttons, under the one the mouse is on. The toolkit's tooltip has no place of its own.
 fn draw_tips(mut v: ui.View<Msg>, a: App, k: Look) {
     if !(a.panel is .None) { return }
+    if a.over_on && a.prefs.side && a.over is .Some(i) && i < a.posts.len() {
+        let p = a.posts[i]
+        let more = if p.draft && p.unlisted { " (draft, unlisted)" } else if p.draft { " (draft)" } else if p.unlisted { " (unlisted)" } else { "" }
+        show_tip(mut v, k, "${p.title}$more", 24.0, a.over_y + 26.0)
+        return
+    }
     let bar = ui.key("root").child("base").child("main").child("bar")
     let list: Vec<(str, str)> = [("side", "Show or hide the posts (⌘\\)"), ("new", "New draft (⌘N)"), ("file", "Show in Finder")]
     for (key, label, _, _, _) in tools(a) { list.push((key.clone(), label.clone())) }
@@ -312,23 +383,32 @@ fn draw_tips(mut v: ui.View<Msg>, a: App, k: Look) {
         if !v.hover_within(bar.child(key)) { continue }
         let wide = v.measure_text(label, ui.Font.sized(12.0, PLAIN)) + 18.0
         let start = a.side_w() + if a.prefs.side { 12.0 } else { 88.0 }
-        // The right group ends with Save (about 56 wide), then come the buttons 32 apart.
-        let mid = if i < 2 { start + 15.0 + 32.0 * i.to_f32() } else if i == 2 { start + 110.0 } else { a.w - (if a.check_open { CHECK } else { 0.0 }) - 14.0 - 56.0 - 10.0 - 32.0 * (list.len() - i).to_f32() + 17.0 }
+        let step = 30.0 + tool_gap(a)
+        // The right group ends with Save (about 56 wide), then come the buttons, 32 apart when there is room.
+        let mid = if i < 2 { start + 15.0 + step * i.to_f32() } else if i == 2 { start + 110.0 } else { a.w - (if a.check_open { CHECK } else { 0.0 }) - 14.0 - 56.0 - 10.0 - step * (list.len() - i).to_f32() + 17.0 }
         let x = std.f32.min(a.w - wide - 8.0, std.f32.max(8.0, mid - wide / 2.0))
-        let top = v.style(ui.Style { overlay: true, blocks_input: false })
-        v.row("tip", ui.Box { style: top, w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: BAR - 4.0 } }) { mut v =>
-            tag(mut v, "label", label, ui.Style { bg: .Some(k.heading), color: .Some(k.paper), radius: 6.0, font: ui.Font.sized(12.0, PLAIN), pad: ui.Insets.xy(9.0, 4.0) }, .Hug)
-        }
+        show_tip(mut v, k, label, x, BAR - 4.0)
         return
     }
 }
 
+fn show_tip(mut v: ui.View<Msg>, k: Look, label: str, x: f32, y: f32) {
+    let top = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("tip", ui.Box { style: top, w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        tag(mut v, "label", label, ui.Style { bg: .Some(k.heading), color: .Some(k.paper), radius: 6.0, font: ui.Font.sized(12.0, PLAIN), pad: ui.Insets.xy(9.0, 4.0) }, .Hug)
+    }
+}
+
+/// Registers the commands of these characters with `m` held down.
+fn keys(mut v: ui.View<Msg>, a: App, list: Vec<u32>, m: ui.Mods) { for ch in list { if a.chord(ch, m) is .Some(cmd) { v.key(.Char { ch }, m, .Do { cmd }) } } }
+
 pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let k = look(a.dark)
-    let one: Vec<u32> = ['s', 'n', 'f', 'g', ',', '\\', 'k', 'j', 'q']
-    for ch in one { if chord(ch, ui.Mods { cmd: true }) is .Some(cmd) { v.key(.Char { ch }, ui.Mods { cmd: true }, .Do { cmd }) } }
-    let two: Vec<u32> = ['g', 'm', 'G', 'M']
-    for ch in two { if chord(ch, ui.Mods { cmd: true, shift: true }) is .Some(cmd) { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, .Do { cmd }) } }
+    keys(mut v, a, ['s', 'n', 'f', 'g', ',', '\\', 'k', 'j', 'q'], ui.Mods { cmd: true })
+    keys(mut v, a, ['g', 'm', 'G', 'M', '7', '8'], ui.Mods { cmd: true, shift: true })
+    keys(mut v, a, ['0', '2', '3'], ui.Mods { cmd: true, opt: true })
+    keys(mut v, a, ['p'], ui.Mods { cmd: true, opt: true, ctrl: true })
+    zoom_keys(mut v)
     v.key(.Escape, ui.Mods {}, .Shut)
     if !(a.panel is .None) {
         v.key(.Enter, ui.Mods {}, .Go)

@@ -1,8 +1,8 @@
 namespace writer.doc.tests
 
 fn same(s: str) {
-    let (text, marks) = writer.doc.parse_inline(s)
-    let back = writer.doc.inline_md(text, marks)
+    let (text, marks) = writer.doc.parse_inline(s, true)
+    let back = writer.doc.inline_md(text, marks, true)
     assert back == s
 }
 
@@ -17,8 +17,8 @@ test "inline source survives" {
 }
 
 test "typed markup is escaped" {
-    assert writer.doc.inline_md("a *b* c", []) == "a \\*b\\* c"
-    assert writer.doc.inline_md("2 * 3", []) == "2 * 3"
+    assert writer.doc.inline_md("a *b* c", [], true) == "a \\*b\\* c"
+    assert writer.doc.inline_md("2 * 3", [], true) == "2 * 3"
 }
 
 test "blocks" {
