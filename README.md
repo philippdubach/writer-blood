@@ -30,4 +30,4 @@ The AI check uses Pangram. It needs a key too, from Settings or from `PANGRAM_AP
 
 ## Licence
 
-[MIT](LICENSE). The app icon is "droplet" from Lucide (ISC).
+[MIT](LICENSE). The app icon combines "pen" and "droplet" from Lucide (ISC).
