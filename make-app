@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds "build/Writer Blood.app". `./make-app --install` also copies it to ~/Applications.
+# Builds "build/Writer.app". `./make-app --install` also copies it to ~/Applications.
 set -e
 cd "$(dirname "$0")"
 ./b build -o build/writer | tail -20
-app="build/Writer Blood.app"
+app="build/Writer.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp build/writer "$app/Contents/MacOS/writer"
@@ -21,8 +21,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Writer Blood</string>
-<key>CFBundleDisplayName</key><string>Writer Blood</string>
+<key>CFBundleName</key><string>Writer</string>
+<key>CFBundleDisplayName</key><string>Writer</string>
 <key>CFBundleIdentifier</key><string>com.philippdubach.writer-blood</string>
 <key>CFBundleExecutable</key><string>writer</string>
 <key>CFBundleIconFile</key><string>icon</string>
@@ -33,5 +33,5 @@ cat > "$app/Contents/Info.plist" <<'P'
 </dict></plist>
 P
 codesign --force --sign - "$app" 2>/dev/null
-if [ "$1" = "--install" ]; then rm -rf "$HOME/Applications/Writer Blood.app"; cp -R "$app" "$HOME/Applications/"; fi
+if [ "$1" = "--install" ]; then rm -rf "$HOME/Applications/Writer.app"; cp -R "$app" "$HOME/Applications/"; fi
 echo "$app"

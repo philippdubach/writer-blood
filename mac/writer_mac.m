@@ -132,7 +132,7 @@ void writer_mac_menus(uint64_t host) {
         [app insertItem:[NSMenuItem separatorItem] atIndex:0];
         [app insertItem:item_of(@"Settings…", @",", CMD, ',') atIndex:0];
         [app insertItem:[NSMenuItem separatorItem] atIndex:0];
-        [app insertItemWithTitle:@"About Writer Blood" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@"" atIndex:0].target = NSApp;
+        [app insertItemWithTitle:@"About Writer" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@"" atIndex:0].target = NSApp;
 
         NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
         [file addItem:item_of(@"New Draft…", @"n", CMD, 'n')];

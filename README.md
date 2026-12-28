@@ -1,10 +1,10 @@
 # Writer Blood
 
-This is an early test of [Blood](https://blood-lang.org), a new programming language. It is a Mac editor for the Markdown posts of [philippdubach.com](https://philippdubach.com). It has the functions of the main app, but you can find errors.
+Writer is a Mac editor for the Markdown posts of [philippdubach.com](https://philippdubach.com). It is written in [Blood](https://blood-lang.org), a new programming language. I use it as my main editor, but you can find errors.
 
-The main app is Writer. It is still private, and I will release it as open source soon. [Read more about Writer](https://philippdubach.com/posts/writer-hugo-blog-editor/).
+The first version of Writer used Node and Swift. It is private, and I keep it as a backup. [Read more about the first version](https://philippdubach.com/posts/writer-hugo-blog-editor/).
 
-Writer Blood expects the folders and front matter of my blog. To use it with a different blog, you must change the code.
+Writer expects the folders and front matter of my blog. To use it with a different blog, you must change the code.
 
 ## Build
 
@@ -14,7 +14,7 @@ You need macOS and Blood 0.0.25. The script `./b` starts the compiler from `../b
 ./make-app --install
 ```
 
-This command builds the app and copies it to `~/Applications`.
+This command builds `Writer.app` and copies it to `~/Applications`. It replaces an app with the same name.
 
 ## Test
 
