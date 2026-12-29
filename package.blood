@@ -3,9 +3,23 @@ Package {
     version: "0.1.0"
     entry: "writer.main"
     caps: [.Env, .Fs, .Process, .Stdio, .Clock]
+    // Mac functions, classes and methods that mac.blood calls.
     ffi: Ffi {
-        symbols: ["writer_mac_*"]
-        macos: Link { c_sources: ["mac/writer_mac.m"], c_flags: ["-std=c23", "-fobjc-arc", "-Wall"], frameworks: ["AppKit"] }
+        symbols: [
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_release", "sel_registerName", "objc_getClass", "objc_allocateClassPair",
+            "class_addMethod", "objc_registerClassPair", "writer_mac_send", "alloc", "new", "NSObject", "NSString", "NSNumber",
+            "initWithBytes:length:encoding:", "isEqualToString:", "dataUsingEncoding:", "length", "getBytes:length:", "numberWithUnsignedLongLong:",
+            "unsignedLongLongValue", "count", "objectAtIndex:", "containsObject:", "NSUserDefaults", "standardUserDefaults", "stringForKey:",
+            "NSSpellChecker", "sharedSpellChecker", "availableLanguages",
+            "checkString:range:types:options:inSpellDocumentWithTag:orthography:wordCount:", "range",
+            "checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:",
+            "guessesForWordRange:inString:language:inSpellDocumentWithTag:", "NSPasteboard", "generalPasteboard", "pasteboardWithUniqueName",
+            "releaseGlobally", "clearContents", "setString:forType:", "stringForType:", "NSApplication", "NSMenu", "NSMenuItem", "sharedApplication",
+            "mainMenu", "windows", "isVisible", "styleMask", "setFrameUsingName:", "setFrameAutosaveName:", "initWithTitle:", "title", "itemArray",
+            "addItem:", "insertItem:atIndex:", "separatorItem", "initWithTitle:action:keyEquivalent:", "submenu", "setSubmenu:", "setTarget:", "tag",
+            "setTag:", "representedObject", "setRepresentedObject:", "setHidden:", "setAllowsKeyEquivalentWhenHidden:",
+        ]
+        macos: Link { frameworks: ["AppKit"] }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

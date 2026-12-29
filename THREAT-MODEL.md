@@ -107,7 +107,7 @@ build wrapper do not ship in the app bundle.
   writes and deletes the two Keychain entries of the app.
 
 ### S4 Rendering and images
-- paths: `layout.blood`, `view.blood`, `mac/**`
+- paths: `layout.blood`, `view.blood`, `mac.blood`
 - reached by: P1
 - input: post text with inline marks, image file names from CDN links.
 - invariants:
@@ -116,7 +116,7 @@ build wrapper do not ship in the app bundle.
   - I2 Copied text goes to the clipboard as HTML with escaped text, as plain
     text and as Markdown under a type of this app. Paste reads the Markdown
     only while no other app has changed the clipboard. Enforced:
-    `rich.blood`, `mac/writer_mac.m`.
+    `rich.blood`, `mac.blood`.
 - sinks: image decoding, window drawing, `open` on preview URLs.
 
 ### S5 Jobs and temp files

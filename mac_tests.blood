@@ -1,0 +1,36 @@
+namespace writer.mac
+
+test "ranges in UTF-16 units become byte ranges" {
+    // "é" is one unit and two bytes, the emoji two units and four bytes.
+    let text = "é 😀 teh end"
+    let got = byte_ranges(text, [(5, 8), (9, 12)])
+    assert got.len() == 2
+    assert text[got[0].0..got[0].1] == "teh"
+    assert text[got[1].0..got[1].1] == "end"
+}
+
+test "the Mac finds a misspelled word after letters of several bytes" {
+    provide { Mac } {
+        let text = "Café “😀” and a mispeled word"
+        let got = misspelled(text)
+        assert got.len() == 1
+        assert text[got[0].0..got[0].1] == "mispeled"
+        assert misspelled("").len() == 0
+        assert misspelled("The colour and the color are both fine.").len() == 0
+        assert guesses("mispeled").contains("misspelled")
+    }
+}
+
+test "a copied text comes back from the clipboard in its three forms" {
+    provide { Mac } {
+        // A clipboard of its own, so the test leaves the user's alone.
+        let board = Mac.spare_board(Mac.board_class())
+        defer Mac.drop_board(board)
+        fill(board, "**é** 😀", "<b>é</b> 😀", "é 😀")
+        assert take(board, MARKDOWN) == "**é** 😀"
+        assert take(board, HTML) == "<meta charset=\"utf-8\"><b>é</b> 😀"
+        assert take(board, PLAIN) == "é 😀"
+        fill(board, "", "", "")
+        assert take(board, MARKDOWN) == ""
+    }
+}

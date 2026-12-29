@@ -1,42 +1,364 @@
-/// The Mac's spell checker, dark mode and menus, through mac/writer_mac.m.
+/// The Mac's spell checker, dark mode, clipboard and menus, called straight from Blood.
+/// Blood cannot check these declarations against Apple's headers: test each change in the running app.
 namespace writer.mac
 
+/// An object that macOS gave us.
+@derive(Copy)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@derive(Copy)
+@repr(transparent)
+pub struct Class { priv raw: u64 }
+
+/// The name of a method.
+@derive(Copy)
+@repr(transparent)
+pub struct Sel { priv raw: u64 }
+
+/// `NSRange`, in UTF-16 units.
+@derive(Copy)
+@repr(C)
+pub struct Range {
+    pub at: u64
+    pub len: u64
+}
+
 pub extern service Mac {
-    fn dark() -> u32 = "writer_mac_dark"
-    fn spell(text: [u8], mut out: [u64]) -> u64 = "writer_mac_spell"
-    fn guesses(word: [u8], mut out: [u8]) -> u64 = "writer_mac_guesses"
-    fn learn(word: [u8]) = "writer_mac_learn"
-    fn menus(host: u64) = "writer_mac_menus"
-    fn copy(md: [u8], html: [u8], plain: [u8]) = "writer_mac_copy"
-    fn copied(mut out: [u8]) -> u64 = "writer_mac_copied"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    fn release(o: Obj) = "objc_release"
+    fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName"
+    fn find_class(name: std.ffi.CStr) -> Option<Class> = "objc_getClass"
+    fn new_class(base: Class, name: std.ffi.CStr, extra: u64) -> Class = "objc_allocateClassPair"
+    fn add_method(c: Class, s: Sel, run: std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn register(c: Class) = "objc_registerClassPair"
+    @c_symbol("writer_mac_send") fn send_fn() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>
+    @objc("alloc") fn alloc(c: Class) -> Obj
+    @objc("new") fn make(c: Class) -> Obj
+
+    // Text, data and lists
+    @objc_class("NSObject") fn object_class() -> Class
+    @objc_class("NSString") fn string_class() -> Class
+    @objc_class("NSNumber") fn number_class() -> Class
+    @objc("initWithBytes:length:encoding:") fn init_string(s: Obj, bytes: [u8], encoding: u64) -> Obj
+    @objc("isEqualToString:") fn same(a: Obj, b: Obj) -> bool
+    @objc("dataUsingEncoding:") fn data(s: Obj, encoding: u64) -> Option<Obj>
+    /// Bytes of data, or UTF-16 units of a string.
+    @objc("length") fn length(o: Obj) -> u64
+    @objc("getBytes:length:") fn data_bytes(d: Obj, mut out: [u8])
+    @objc("numberWithUnsignedLongLong:") fn number(c: Class, n: u64) -> Obj
+    @objc("unsignedLongLongValue") fn number_value(n: Obj) -> u64
+    @objc("count") fn count(list: Obj) -> u64
+    @objc("objectAtIndex:") fn at(list: Obj, i: u64) -> Obj
+    @objc("containsObject:") fn contains(list: Obj, o: Obj) -> bool
+
+    // Dark mode
+    @objc_class("NSUserDefaults") fn defaults_class() -> Class
+    @objc("standardUserDefaults") fn defaults(c: Class) -> Obj
+    @objc("stringForKey:") fn setting(d: Obj, key: Obj) -> Option<Obj>
+
+    // Spelling
+    @objc_class("NSSpellChecker") fn speller_class() -> Class
+    @objc("sharedSpellChecker") fn speller(c: Class) -> Obj
+    @objc("availableLanguages") fn languages(c: Obj) -> Obj
+    @objc("checkString:range:types:options:inSpellDocumentWithTag:orthography:wordCount:")
+    fn check(c: Obj, text: Obj, move range: Range, types: u64, options: Option<Obj>, tag: i64, script: Option<Obj>, words: Option<Obj>) -> Obj
+    @objc("range") fn range(result: Obj) -> Range
+    @objc("checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:")
+    fn check_word(c: Obj, word: Obj, start: i64, language: Obj, wrap: bool, tag: i64, mut words: i64) -> Range
+    @objc("guessesForWordRange:inString:language:inSpellDocumentWithTag:")
+    fn guesses(c: Obj, move range: Range, text: Obj, language: Option<Obj>, tag: i64) -> Option<Obj>
+
+    // Clipboard
+    @objc_class("NSPasteboard") fn board_class() -> Class
+    @objc("generalPasteboard") fn clipboard(c: Class) -> Obj
+    @objc("pasteboardWithUniqueName") fn spare_board(c: Class) -> Obj
+    @objc("releaseGlobally") fn drop_board(b: Obj)
+    @objc("clearContents") fn clear(b: Obj) -> i64
+    @objc("setString:forType:") fn put(b: Obj, text: Obj, kind: Obj) -> bool
+    @objc("stringForType:") fn take(b: Obj, kind: Obj) -> Option<Obj>
+
+    // Menus and the window
+    @objc_class("NSApplication") fn app_class() -> Class
+    @objc_class("NSMenu") fn menu_class() -> Class
+    @objc_class("NSMenuItem") fn item_class() -> Class
+    @objc("sharedApplication") fn app(c: Class) -> Obj
+    @objc("mainMenu") fn main_menu(app: Obj) -> Option<Obj>
+    @objc("windows") fn windows(app: Obj) -> Obj
+    @objc("isVisible") fn visible(w: Obj) -> bool
+    @objc("styleMask") fn style(w: Obj) -> u64
+    @objc("setFrameUsingName:") fn use_frame(w: Obj, name: Obj) -> bool
+    @objc("setFrameAutosaveName:") fn keep_frame(w: Obj, name: Obj) -> bool
+    @objc("initWithTitle:") fn init_menu(m: Obj, title: Obj) -> Obj
+    @objc("title") fn title(m: Obj) -> Obj
+    @objc("itemArray") fn items(m: Obj) -> Obj
+    @objc("addItem:") fn add(m: Obj, item: Obj)
+    @objc("insertItem:atIndex:") fn insert(m: Obj, item: Obj, i: i64)
+    @objc("separatorItem") fn separator(c: Class) -> Obj
+    @objc("initWithTitle:action:keyEquivalent:") fn init_item(i: Obj, title: Obj, action: Sel, key: Obj) -> Obj
+    @objc("submenu") fn submenu(i: Obj) -> Option<Obj>
+    @objc("setSubmenu:") fn set_submenu(i: Obj, m: Obj)
+    @objc("setTarget:") fn set_target(i: Obj, target: Obj)
+    @objc("tag") fn tag(i: Obj) -> i64
+    @objc("setTag:") fn set_tag(i: Obj, tag: i64)
+    @objc("representedObject") fn owner(i: Obj) -> Option<Obj>
+    @objc("setRepresentedObject:") fn set_owner(i: Obj, o: Obj)
+    @objc("setHidden:") fn hide(i: Obj, yes: bool)
+    @objc("setAllowsKeyEquivalentWhenHidden:") fn key_when_hidden(i: Obj, yes: bool)
+}
+
+/// `NSUTF8StringEncoding`.
+priv const UTF8: u64 = 4
+/// `NSTextCheckingTypeSpelling`.
+priv const SPELLING: u64 = 2
+/// `NSWindowStyleMaskTitled`.
+priv const TITLED: u64 = 1
+
+/// A Mac string that the caller must release.
+priv fn owned(text: str) -> Obj needs { Mac } { Mac.init_string(Mac.alloc(Mac.string_class()), std.bytes.of_str(text).view_of(), UTF8) }
+
+priv fn text_of(s: Obj) -> str needs { Mac } {
+    let d = Mac.data(s, UTF8) ?? return ""
+    let room: Vec<u8> = Vec.filled<u8>(Mac.length(d), 0)
+    if room.len() > 0 { Mac.data_bytes(d, mut room) }
+    std.text.from_utf8_slice(room.view_of()) ?? ""
+}
+
+// --- Dark mode ---
+
+pub fn dark() -> bool needs { Mac } {
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    let key = owned("AppleInterfaceStyle")
+    defer Mac.release(key)
+    let want = owned("Dark")
+    defer Mac.release(want)
+    if Mac.setting(Mac.defaults(Mac.defaults_class()), key) is .Some(now) { Mac.same(now, want) } else { false }
+}
+
+// --- Spelling ---
+
+/// Changes ranges in UTF-16 units, sorted and apart, into byte ranges of `text`.
+pub fn byte_ranges(text: str, found: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let byte: u64 = 0
+    let unit: u64 = 0
+    for (from, to) in found {
+        while unit < from && byte < text.len() { let c = std.text.decode_char(text, byte); byte += c.len; unit += if c.len == 4 { 2 } else { 1 } }
+        let start = byte
+        while unit < to && byte < text.len() { let c = std.text.decode_char(text, byte); byte += c.len; unit += if c.len == 4 { 2 } else { 1 } }
+        out.push((start, byte))
+    }
+    out
 }
 
 /// Byte ranges of the misspelled words in `text`.
 pub fn misspelled(text: str) -> Vec<(u64, u64)> needs { Mac } {
-    let room: [u64; 128] = [0; 128]
-    let n = Mac.spell(std.bytes.of_str(text).view_of(), mut room)
-    let out: Vec<(u64, u64)> = []
-    let i: u64 = 0
-    while i + 1 < n { out.push((room[i], room[i + 1])); i += 2 }
+    if text == "" { return [] }
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    let checker = Mac.speller(Mac.speller_class())
+    let s = owned(text)
+    defer Mac.release(s)
+    let results = Mac.check(checker, s, Range { at: 0, len: Mac.length(s) }, SPELLING, .None, 0, .None, .None)
+    let found: Vec<(u64, u64)> = []
+    let seen: u64 = 0
+    for i in 0..Mac.count(results) {
+        let r = Mac.range(Mac.at(results, i))
+        if r.at < seen { continue }
+        seen = r.at + r.len
+        found.push((r.at, seen))
+    }
+    [(from, to) for (from, to) in byte_ranges(text, found) if !known(checker, text[from..to])]
+}
+
+/// The posts mix American and British spelling, so either is fine.
+priv fn known(checker: Obj, word: str) -> bool needs { Mac } {
+    let w = owned(word)
+    defer Mac.release(w)
+    for name in ["en_US", "en_GB", "en"] {
+        let language = owned(name)
+        defer Mac.release(language)
+        if !Mac.contains(Mac.languages(checker), language) { continue }
+        let words: i64 = 0
+        if Mac.check_word(checker, w, 0, language, false, 0, mut words).len == 0 { return true }
+    }
+    false
+}
+
+/// Up to six suggestions for a misspelled word.
+pub fn guesses(word: str) -> Vec<str> needs { Mac } {
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    let s = owned(word)
+    defer Mac.release(s)
+    let list = Mac.guesses(Mac.speller(Mac.speller_class()), Range { at: 0, len: Mac.length(s) }, s, .None, 0) ?? return []
+    let out: Vec<str> = []
+    for i in 0..Mac.count(list) { if i < 6 { out.push(text_of(Mac.at(list, i))) } }
     out
 }
 
-pub fn guesses(word: str) -> Vec<str> needs { Mac } {
-    let room: [u8; 1024] = [0; 1024]
-    let n = Mac.guesses(std.bytes.of_str(word).view_of(), mut room)
-    let all = std.text.from_utf8_slice(room[0..n]) ?? return []
-    [w.clone() for w in all.split("\n") if w != ""]
+// --- The clipboard ---
+
+priv const PLAIN: str = "public.utf8-plain-text"
+priv const HTML: str = "public.html"
+priv const MARKDOWN: str = "com.philippdubach.writer-blood.markdown"
+
+priv fn put(board: Obj, text: str, kind: str) needs { Mac } {
+    let t = owned(text)
+    defer Mac.release(t)
+    let k = owned(kind)
+    defer Mac.release(k)
+    let _ = Mac.put(board, t, k)
+}
+
+priv fn take(board: Obj, kind: str) -> str needs { Mac } {
+    let k = owned(kind)
+    defer Mac.release(k)
+    if Mac.take(board, k) is .Some(s) { text_of(s) } else { "" }
+}
+
+priv fn fill(board: Obj, md: str, html: str, plain: str) needs { Mac } {
+    let _ = Mac.clear(board)
+    put(board, plain, PLAIN)
+    // Without the encoding, other apps read "é" and curly quotes as two or three wrong letters.
+    put(board, "<meta charset=\"utf-8\">$html", HTML)
+    put(board, md, MARKDOWN)
 }
 
 /// Puts a copied text on the clipboard as formatted text, as plain text and, for this app, as markdown.
-pub fn copy(md: str, html: str, plain: str) needs { Mac } { Mac.copy(std.bytes.of_str(md).view_of(), std.bytes.of_str(html).view_of(), std.bytes.of_str(plain).view_of()) }
+pub fn copy(md: str, html: str, plain: str) needs { Mac } {
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    fill(Mac.clipboard(Mac.board_class()), md, html, plain)
+}
 
 /// The markdown that this app copied, while nothing else took the clipboard; else "".
 pub fn copied() -> str needs { Mac } {
-    let none: [u8; 1] = [0]
-    let n = Mac.copied(mut none)
-    if n == 0 { return "" }
-    let room: Vec<u8> = Vec.filled<u8>(n, 0)
-    let _ = Mac.copied(mut room)
-    std.text.from_utf8_slice(room.view_of()) ?? ""
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    take(Mac.clipboard(Mac.board_class()), MARKDOWN)
+}
+
+// --- Menus ---
+
+priv const CMD: i64 = 1
+priv const OPT: i64 = 4
+priv const CTRL: i64 = 8
+
+/// The menus' own items call this. It puts a key event into the window's queue, as if the user had pressed the keys.
+/// An item's tag holds the key in its low 16 bits and the modifiers above them; its represented object is the window.
+@export("writer_mac_send")
+pub fn send(_me: Obj, _name: Sel, item: Obj) {
+    provide { Mac, ui.WindowHost } {
+        let tag = Mac.tag(item).to_u64()
+        if Mac.owner(item) is .Some(host) {
+            let _ = ui.WindowHost.post_event(Mac.number_value(host), ui.engine.EV_KEY.to_u64(), tag >> 16, (tag & 0xffff).to_i64(), 0)
+        }
+    }
+}
+
+/// What every item of ours needs: the object that gets the call, and the window it is for.
+@derive(Copy)
+priv struct Ours { target: Obj, host: Obj }
+
+/// A menu item that the caller must release.
+priv fn item(title: str, shown: str, action: Sel) -> Obj needs { Mac } {
+    let t = owned(title)
+    defer Mac.release(t)
+    let k = owned(shown)
+    defer Mac.release(k)
+    Mac.init_item(Mac.alloc(Mac.item_class()), t, action, k)
+}
+
+/// A menu item that sends `key` with `mods` to the app, and that the caller must release.
+priv fn command(us: Ours, title: str, shown: str, mods: i64, key: u8) -> Obj needs { Mac } {
+    let i = item(title, shown, Mac.sel(c"send:"))
+    Mac.set_target(i, us.target)
+    Mac.set_owner(i, us.host)
+    Mac.set_tag(i, (mods << 16) | key.to_i64())
+    i
+}
+
+priv fn add(menu: Obj, i: Obj) needs { Mac } { Mac.add(menu, i); Mac.release(i) }
+priv fn insert(menu: Obj, i: Obj, at: i64) needs { Mac } { Mac.insert(menu, i, at); Mac.release(i) }
+priv fn line(menu: Obj) needs { Mac } { Mac.add(menu, Mac.separator(Mac.item_class())) }
+priv fn line_first(menu: Obj) needs { Mac } { Mac.insert(menu, Mac.separator(Mac.item_class()), 0) }
+
+priv fn menu_named(bar: Obj, title: str) -> Option<Obj> needs { Mac } {
+    let want = owned(title)
+    defer Mac.release(want)
+    let all = Mac.items(bar)
+    for i in 0..Mac.count(all) {
+        if Mac.submenu(Mac.at(all, i)) is .Some(m) { if Mac.same(Mac.title(m), want) { return .Some(m) } }
+    }
+    .None
+}
+
+/// Adds the app's own commands to the menus that Blood's UI made. Each one sends the keys that the app knows.
+pub fn menus(host: u64) needs { Mac } {
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    let app = Mac.app(Mac.app_class())
+    let bar = Mac.main_menu(app) ?? return
+    // The class exists once the menus are made.
+    if Mac.count(Mac.items(bar)) == 0 || Mac.find_class(c"WriterMenu") is .Some(_) { return }
+    let kind = Mac.new_class(Mac.object_class(), c"WriterMenu", 0)
+    let _ = Mac.add_method(kind, Mac.sel(c"send:"), Mac.send_fn(), c"v@:@")
+    Mac.register(kind)
+    // Menu items do not hold on to their target, so this object is never released.
+    let us = Ours { target: Mac.make(kind), host: Mac.number(Mac.number_class(), host) }
+
+    restore_frame(app)
+    if Mac.submenu(Mac.at(Mac.items(bar), 0)) is .Some(m) {
+        line_first(m)
+        insert(m, command(us, "Settings…", ",", CMD, ','), 0)
+        line_first(m)
+        let about = item("About Writer", "", Mac.sel(c"orderFrontStandardAboutPanel:"))
+        Mac.set_target(about, app)
+        insert(m, about, 0)
+    }
+
+    let name = owned("File")
+    defer Mac.release(name)
+    let file = Mac.init_menu(Mac.alloc(Mac.menu_class()), name)
+    defer Mac.release(file)
+    add(file, command(us, "New Draft…", "n", CMD, 'n'))
+    add(file, command(us, "Save", "s", CMD, 's'))
+    line(file)
+    add(file, command(us, "Pull from Forgejo", "", CMD | OPT | CTRL, 'p'))
+    let holder = Mac.make(Mac.item_class())
+    Mac.set_submenu(holder, file)
+    insert(bar, holder, 1)
+
+    if menu_named(bar, "Edit") is .Some(m) {
+        line(m)
+        add(m, command(us, "Find…", "f", CMD, 'f'))
+    }
+    if menu_named(bar, "View") is .Some(m) {
+        line_first(m)
+        insert(m, command(us, "Zoom Out", "-", CMD, '-'), 0)
+        insert(m, command(us, "Zoom In", "+", CMD, '+'), 0)
+        // "=" is the same key without Shift on many keyboards.
+        let also = command(us, "Zoom In", "=", CMD, '+')
+        Mac.hide(also, true)
+        Mac.key_when_hidden(also, true)
+        insert(m, also, 0)
+        insert(m, command(us, "Actual Size", "0", CMD, '0'), 0)
+    }
+}
+
+/// The window comes back where it was, at the size it had.
+priv fn restore_frame(app: Obj) needs { Mac } {
+    let name = owned("Writer")
+    defer Mac.release(name)
+    let all = Mac.windows(app)
+    for i in 0..Mac.count(all) {
+        let w = Mac.at(all, i)
+        if !Mac.visible(w) || Mac.style(w) & TITLED == 0 { continue }
+        let _ = Mac.use_frame(w, name)
+        let _ = Mac.keep_frame(w, name)
+        return
+    }
 }

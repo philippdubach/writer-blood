@@ -888,7 +888,7 @@ fn App.open_menu(mut a: App) {
 pub fn chord(ch: u32, m: ui.Mods) -> Option<Cmd> {
     if !m.cmd || ch >= 128 { return .None }
     let c = ch.to_u8()
-    // The Mac's menus send these, for commands that have no keys of their own (mac/writer_mac.m).
+    // The Mac's menus send these, for commands that have no keys of their own (mac.blood).
     if m.ctrl { return if m.opt && c == 'p' { .Some(.Pull) } else { .None } }
     if c >= 'A' && c <= 'Z' { c += 32 }
     if m.shift {
@@ -1142,8 +1142,8 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
     match move msg {
         .Start { file, quiet } => {
             a.quiet = quiet
-            a.dark = a.night || writer.mac.Mac.dark() == 1
-            if !quiet { writer.mac.Mac.menus(a.host) }
+            a.dark = a.night || writer.mac.dark()
+            if !quiet { writer.mac.menus(a.host) }
             if a.prefs.zoom != 100 { let _ = ui.WindowHost.set_ui_scale(a.host, a.prefs.zoom * 10) }
             a.list()
             let first = if file != "" { file.clone() } else if a.posts.len() > 0 { a.posts[0].file.clone() } else { "" }
@@ -1156,14 +1156,14 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             let wide = info.w != a.w
             a.w = info.w
             a.h = info.h
-            if info.focused { a.dark = a.night || writer.mac.Mac.dark() == 1; a.look_again(mut c) }
+            if info.focused { a.dark = a.night || writer.mac.dark(); a.look_again(mut c) }
             if wide { a.panel = if a.panel is .Spell | .Issue { .None } else { a.panel } }
         }
         .Pictures => { a.start_pictures(mut c); a.pics_due = false }
         .Blink { turn } => {
             if turn != a.blink { return }
             a.caret_on = !a.caret_on
-            a.dark = a.night || writer.mac.Mac.dark() == 1
+            a.dark = a.night || writer.mac.dark()
             a.spell_visible()
             if a.focused || a.pad.focused || a.ask.focused { c.after(std.time.Duration { ns: 530_000_000 }, .Blink { turn }) } else { a.caret_on = true }
             return
