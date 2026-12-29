@@ -30,4 +30,4 @@ The AI check uses Pangram. It needs a key too, from Settings or from `PANGRAM_AP
 
 ## Licence
 
-[MIT](LICENSE). The app icon combines "pen" and "droplet" from Lucide (ISC). The folder `vendor` contains the UI packages of Blood (MIT) with [one correction](vendor/README.md).
+[MIT](LICENSE). The app icon combines "pen" and "droplet" from Lucide (ISC). The folder `vendor` contains the UI packages of Blood (MIT) with [two changes](vendor/README.md).
