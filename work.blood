@@ -782,7 +782,8 @@ fn App.no_preview(mut a: App, why: str) {
 }
 
 fn App.run_hugo(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let args: Vec<str> = [writer.publish.PATHS, "hugo", "server", "--bind", "127.0.0.1", "--renderToMemory", "--disableFastRender"]
+    // Without --disableFastRender Hugo builds only the open pages again after a save, and the others when they are opened.
+    let args: Vec<str> = [writer.publish.PATHS, "hugo", "server", "--bind", "127.0.0.1", "--renderToMemory"]
     if a.prefs.drafts { args.push("--buildDrafts") }
     if a.prefs.future { args.push("--buildFuture") }
     if a.port != "" { args.push("--port"); args.push(a.port.clone()) }
