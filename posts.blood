@@ -109,6 +109,9 @@ pub fn read(blog: str, file: str) -> str needs { std.sys.Fs } fails { std.sys.Io
     std.sys.Fs.read_text(path_of(blog, file))?
 }
 
+/// `ns` moved to a time zone that is `seconds` east of UTC, for `iso` to print as local time.
+pub fn local(ns: i64, seconds: i64) -> i64 { ns + seconds * 1_000_000_000 }
+
 /// `2026-12-25T13:14:15.123Z` for a wall-clock time in nanoseconds.
 pub fn iso(ns: i64) -> str {
     let ms = ns / 1_000_000

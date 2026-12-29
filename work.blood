@@ -871,7 +871,7 @@ fn App.go(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, st
         .Find => if a.hits.len() > 0 { a.next_hit(1) }
         .New => {
             let now = std.sys.Clock.wall().ns
-            let day = writer.posts.iso(now + (std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0))[0..10].clone()
+            let day = writer.posts.iso(writer.posts.local(now, std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0))[0..10].clone()
             match writer.posts.new_draft(a.blog, a.text, day) {
                 .Made { file } => {
                     a.list()

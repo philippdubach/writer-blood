@@ -93,7 +93,7 @@ fn on(mut a: writer.app.App, move msg: writer.app.Msg, mut c: ui.Cmds<writer.app
 
 fn shell(a: writer.app.App, mut s: ui.app.Shell<ui.app.Main, writer.app.Msg>) {
     s.window_with(ui.app.MAIN, a.window_title(), ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: a.first_w, h: a.first_h }, min: .Some(ui.app.Size { w: 640.0, h: 480.0 }), toolbar: .Unified { sidebar_w: a.side_w() }, close: .Ask }
+        kind: .Standard { initial_size: ui.Size { w: a.first_w, h: a.first_h }, min: .Some(ui.Size { w: 640.0, h: 480.0 }), toolbar: .Unified { sidebar_w: a.side_w() }, close: .Ask }
         theme: if a.dark { .Dark } else { .Light }
         capacity: 8192
     })

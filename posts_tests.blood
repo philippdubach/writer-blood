@@ -13,3 +13,10 @@ test "front matter is read and changed in place" {
     assert set_front(front, "draft", "false") == "+++\ntitle = \"A \\\"b\\\"\"\ndraft = false\n+++\n"
     assert set_front(front, "slug", "\"x\"") == "+++\ntitle = \"A \\\"b\\\"\"\ndraft = true\nslug = \"x\"\n+++\n"
 }
+
+test "local time adds the zone's offset in seconds" {
+    let late = 1_798_242_300_000_000_000
+    assert iso(late) == "2026-12-25T23:45:00.000Z"
+    assert iso(local(late, 3600))[0..16] == "2026-12-26T00:45"
+    assert iso(local(late, -25200))[0..16] == "2026-12-25T16:45"
+}

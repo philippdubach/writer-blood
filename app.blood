@@ -626,7 +626,7 @@ fn App.save(mut a: App, mut c: ui.Cmds<Msg>, force: bool) -> bool needs { std.sy
             a.base = hash
             a.seen = 0
             let now = std.sys.Clock.wall()
-            a.status = "Saved ${writer.posts.iso(now.ns + (std.sys.Clock.zone_offset(now) ?? 0))[11..16]}"
+            a.status = "Saved ${writer.posts.iso(writer.posts.local(now.ns, std.sys.Clock.zone_offset(now) ?? 0))[11..16]}"
             if a.toast_bad { a.toast = "" }
             a.list_one()
             a.start(mut c, .State, ["state", a.blog.clone()])

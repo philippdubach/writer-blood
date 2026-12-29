@@ -8,7 +8,7 @@ Writer expects the folders and front matter of my blog. To use it with a differe
 
 ## Build
 
-You need macOS and Blood 0.0.25. The script `./b` starts the compiler from `../blood-toolchain/bin`.
+You need macOS and Blood 0.0.26. The script `./b` starts the compiler from `../blood-toolchain/bin`.
 
 ```bash
 ./make-app --install
