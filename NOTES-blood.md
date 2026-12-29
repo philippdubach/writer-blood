@@ -5,6 +5,10 @@
 - [anomalyco/blood#5910](https://github.com/anomalyco/blood/issues/5910), bug: a call to a function named `is` at the start of a line is read as the `is` operator. Blood 0.0.24 corrects this bug. In Blood 0.0.23, write `r#is(...)` or use another name.
 - [anomalyco/blood#5911](https://github.com/anomalyco/blood/issues/5911), feature request: spell checking for text on macOS. The issue offers the Objective-C code that Writer used until commit `d7c3521` (`mac/writer_mac.m`). `mac.blood` now does the same work.
 
+## Reported by others, corrected here
+
+- [anomalyco/blood#5725](https://github.com/anomalyco/blood/issues/5725): a window on macOS draws nothing new while the user drags its edge. `vendor/` holds the UI packages with the patch from that issue. `vendor/README.md` tells you when to delete them.
+
 ## Draft, feature request, not posted
 
 **[ui] Draw an image inside `View.canvas`**

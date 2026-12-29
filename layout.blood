@@ -356,21 +356,32 @@ priv fn break_lines(b: writer.doc.Block, pos: Vec<f32>, room: f32, from0: u64, n
 /// Lays out `b` in a column `width` wide. `art` is the size of what stands in
 /// the place of the text of a block that folds: a picture, a card or a line.
 pub fn lay(b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>) -> Laid needs { Ruler } {
-    let (size, _, _) = measure_in(b)
-    let _ = size
+    let l = lay_header(b, prev, width, art)
+    l.pos = Vec.filled<f32>(b.text.len() + 1, 0.0)
+    fill_pos(b, mut l.segs, 0, mut l.pos)
+    lay_lines(b, move l, art)
+}
+
+/// Breaks measured text into lines and works out the height.
+priv fn lay_lines(b: writer.doc.Block, move l: Laid, art: Option<(f32, f32)>) -> Laid needs { Ruler } {
+    if b.kind is .Table { lay_cells(b, mut l); return l }
     let boxed = b.kind.is_source() && !(b.kind is .Rule)
     let pad: f32 = if boxed { 10.0 } else { 0.0 }
-    let l = lay_header(b, prev, width, art)
-    let n = b.text.len()
-    let room = width - l.x - pad
-    l.pos = Vec.filled<f32>(n + 1, 0.0)
-    fill_pos(b, mut l.segs, 0, mut l.pos)
-    if b.kind is .Table { lay_cells(b, mut l); return l }
-    let (y, lines) = break_lines(b, l.pos, room, 0, n, 0.0, move [])
+    let (y, lines) = break_lines(b, l.pos, l.width - l.x - pad, 0, b.text.len(), 0.0, move [])
     l.lines = move lines
     l.h = l.top + y + pad
     if art is .Some(_) { l.folded = true; l.h = l.art_h }
     l
+}
+
+/// Whether `old` shows the same text in the same fonts, so its positions still hold.
+priv fn same_measure(old: Laid, l: Laid) -> bool {
+    if old.text != l.text || old.pos.len() != l.text.len() + 1 || old.segs.len() != l.segs.len() { return false }
+    for i in 0..l.segs.len() {
+        let (a, b) = (old.segs[i], l.segs[i])
+        if a.from != b.from || a.to != b.to || a.face != b.face || a.size != b.size { return false }
+    }
+    true
 }
 
 const CELL_X: f32 = 10.0
@@ -453,6 +464,15 @@ priv fn first_change(old: Laid, b: writer.doc.Block, segs: Vec<Seg>) -> u64 {
 /// the change is broken again too: a word that became shorter may fit on it now.
 /// Falls back to a full `lay` when the previous layout cannot be reused.
 pub fn relayout(old: Laid, b: writer.doc.Block, prev: Option<writer.doc.Kind>, width: f32, art: Option<(f32, f32)>) -> Laid needs { Ruler } {
+    if old.kind == b.kind {
+        // Another width, or a picture that came: only the lines change, and measuring is the slow part.
+        let l = lay_header(b, prev, width, art)
+        if same_measure(old, l) {
+            for i in 0..l.segs.len() { l.segs[i].asc = old.segs[i].asc; l.segs[i].desc = old.segs[i].desc }
+            l.pos = old.pos.clone()
+            return lay_lines(b, move l, art)
+        }
+    }
     let folded = art is .Some(_)
     if b.kind is .Table || old.width != width || old.kind != b.kind || old.lines.is_empty() || old.pos.is_empty() || old.folded != folded || old.art_h != 0.0 { return lay(b, prev, width, art) }
     let n = b.text.len()

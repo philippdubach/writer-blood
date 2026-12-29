@@ -236,3 +236,32 @@ test "many edits at any place give the same page as a fresh lay" {
         }
     }
 }
+
+/// Every character twice as wide as in `Ruler.Fixed`.
+layer Wide: writer.layout.Ruler {
+    fn stops(text: str, size: f32, face: u8, stops: Vec<u64>, mut xs: Vec<f32>) { for i in 0..stops.len() { xs[i] = stops[i].to_f32() * size } }
+    fn metrics(size: f32, face: u8) -> (f32, f32) { (size, size) }
+}
+
+test "another width breaks the lines again without measuring the text again" {
+    let md = "+++\n+++\n\n# A head line that is long\n\naa bbbbbbbbb **cc dd** ee `ff` gg hh ii jj kk\n\n- one two three four\n- five six\n\n> said by someone else\n\n| a | b |\n|---|--:|\n| one two three | 4 |\n\n```\ncode here\n```\n"
+    let doc = writer.edit.Ed.open(writer.doc.parse(md)).doc
+    let p = writer.layout.Page {}
+    provide { writer.layout.Ruler.Fixed } { p.update(doc, 600.0) { _ => .None } }
+    for w in [240.0f32, 93.0, 400.0, 1000.0, 600.0] {
+        provide { Wide } { p.update(doc, w) { _ => .None } }
+        provide { writer.layout.Ruler.Fixed } {
+            let fresh = writer.layout.Page {}
+            fresh.update(doc, w) { _ => .None }
+            assert p.tops == fresh.tops
+            assert p.h == fresh.h
+            for i in 0..p.laid.len() {
+                assert p.laid[i].pos == fresh.laid[i].pos
+                assert p.laid[i].segs == fresh.laid[i].segs
+                assert p.laid[i].cells == fresh.laid[i].cells
+                assert p.laid[i].lines.len() == fresh.laid[i].lines.len()
+                for k in 0..p.laid[i].lines.len() { assert p.laid[i].lines[k].to == fresh.laid[i].lines[k].to }
+            }
+        }
+    }
+}

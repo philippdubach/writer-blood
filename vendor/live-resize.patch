@@ -1,0 +1,277 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 2e59ade..9460c5a 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -255,6 +255,75 @@ typedef struct LivePollScope {
+ 
+ static _Thread_local LivePollScope tl_live_poll = { 0 };
+ 
++// --- A live resize the Blood loop draws ------------------------------------------------------
++// AppKit runs a live resize (a drag of the window's edge or corner, the green button's zoom) as
++// a tracking loop of its own inside the event it handles, so the Blood loop that called
++// blood_ui_poll got control back only once the mouse was released: until then the window could
++// only lay its last declaration out again (blood_ui_live_relayout_cb), never show a frame `draw`
++// made for the new size, and an app whose `draw` reads the viewport showed no frame at all. So
++// the poll's pump runs on a stack of its own (side_stack_mac.c): each step of a live resize, and
++// each display-link tick while AppKit tracks, pushes its event to the inbox and switches back to
++// the stack that called blood_ui_poll, which returns it like any other event. The Blood loop
++// handles it as it would any resize (`draw` again when the frame reads the viewport, else lay
++// out again), presents it, and its next blood_ui_poll switches back into AppKit's loop, which
++// goes on to the next step. AppKit is still inside -setFrameSize: while that frame is presented,
++// so the presentsWithTransaction drawable lands in the transaction that moves the window's edge.
++// Only C and Objective-C run on the side stack: Blood runs on its own stack only.
++bool ui_side_init(void (*entry)(void));
++void ui_side_enter(void);
++void ui_side_leave(void);
++
++typedef struct SideStack {
++    bool          ready;     // the stack is made
++    bool          on_side;   // running on it now
++    bool          waiting;   // a pump on it handed a frame back and waits for the next poll
++    uint64_t      host;      // the shell that frame is for
++    bool          owed;      // that shell's poll has not yet returned the frame's event
++    bool          has_pending;
++    uint64_t      wait_ms;
++    LivePollScope scope;     // the side's tl_live_poll while it waits
++} SideStack;
++
++static SideStack g_side = { 0 };
++
++static void poll_pump(bool has_pending, uint64_t wait_ms);
++
++static void side_main(void) {
++    for (;;) {
++        poll_pump(g_side.has_pending, g_side.wait_ms);
++        g_side.waiting = false;
++        ui_side_leave();
++    }
++}
++
++static bool side_ready(void) {
++    if (!g_side.ready && !getenv("BLOOD_UI_NO_SIDE_STACK")) g_side.ready = ui_side_init(side_main);
++    return g_side.ready;
++}
++
++// Runs the pump on the side stack, from its start or from where it handed a frame back, until
++// it ends or hands the next one back.
++static void side_run(void) {
++    LivePollScope poll_scope = tl_live_poll;
++    if (g_side.waiting) tl_live_poll = g_side.scope;
++    g_side.waiting = true;
++    g_side.on_side = true;
++    ui_side_enter();
++    g_side.on_side = false;
++    if (g_side.waiting) g_side.scope = tl_live_poll;
++    tl_live_poll = poll_scope;
++}
++
++// On the side stack: hands the event just pushed for `host` to the Blood loop, back when its
++// next blood_ui_poll for that shell comes.
++static void side_hand_back(uint64_t host) {
++    g_side.host = host;
++    g_side.owed = true;
++    g_side.on_side = false;
++    ui_side_leave();
++    g_side.on_side = true;
++}
++
+ static uint64_t alloc_shell_slot(MacShell *s) {
+     uint64_t handle = ui_host_table_alloc(&g_shells, s);
+     if (handle != 0uLL) s->handle = handle;
+@@ -666,6 +735,18 @@ static void inbox_push_quit(MacShell *s) {
+ static bool dispatch_live_modal_event(MacShell **sp, HostEvent ev) {
+     MacShell *s = sp ? *sp : NULL;
+     if (!s) return false;
++    if (g_side.on_side && (ev.kind == 1u || ev.kind == 2u) && (s->in_live_resize || tl_live_poll.in_appkit_send)) {
++        uint64_t target_handle = s->handle;
++        pthread_mutex_lock(&s->mu);
++        if (ev.t_ns < s->last_tick_ns) ev.t_ns = s->last_tick_ns;
++        else s->last_tick_ns = ev.t_ns;
++        (void)inbox_push_locked(s, ev);
++        pthread_mutex_unlock(&s->mu);
++        end_shell_borrow(s);
++        *sp = NULL;
++        side_hand_back(target_handle);
++        return false;
++    }
+     if (tl_live_poll.active && tl_live_poll.fn && !tl_live_poll.in_callback &&
+         (s->in_live_resize || tl_live_poll.in_appkit_send)) {
+         uint64_t target_handle = s->handle;
+@@ -2185,7 +2266,7 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
+         if (dl) target_s = dl.targetTimestamp;
+     }
+     uint64_t now_ns = shell_now_ns(s);
+-    bool live_modal = tl_live_poll.active && tl_live_poll.fn && !tl_live_poll.in_callback &&
++    bool live_modal = ((tl_live_poll.active && tl_live_poll.fn && !tl_live_poll.in_callback) || g_side.on_side) &&
+         (s->in_live_resize || tl_live_poll.in_appkit_send);
+     pthread_mutex_lock(&s->mu);
+     uint64_t ts = shell_display_link_ns(target_s, now_ns, s->last_tick_ns);
+@@ -3031,41 +3112,8 @@ static NSView *shell_hit_view(const MacShell *s, NSPoint win_pt) {
+     return [root hitTest:local_pt];
+ }
+ 
+-static uint64_t blood_ui_poll_impl(
+-    uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap,
+-    UiLiveEventFn on_live, uint64_t ctx
+-) {
+-    if (!ev_buf || ev_cap == 0 || tl_live_poll.in_callback) return 0u;
+-    MacShell *s = borrow_shell(host);
+-    if (!s) return 0u;
+-    if (s->headless) {
+-        return poll_headless_shell(host, s, wait_ms, ev_buf, ev_cap, on_live, ctx);
+-    }
+-
+-    flush_fd_overflow(host, s);
+-    pthread_mutex_lock(&s->mu);
+-    (void)inbox_flush_quit_locked(s);
+-    (void)inbox_flush_repaint_locked(s);
+-    bool wake_pending = s->wake_pending || s->fd_overflow || s->quit_pending;
+-    s->wake_pending = false;
+-    pthread_mutex_unlock(&s->mu);
+-    // Check all live shell inboxes before blocking on NSApp; wait_ms == 0 is strictly non-blocking.
+-    bool has_pending = any_live_inbox_pending();
+-    if (wake_pending) has_pending = true;
+-    // Release the slot borrow before pumping NSApp so modal callbacks can present or close
+-    // any shell cleanly without deferring teardown on UiHostTable's in-flight drain.
+-    end_shell_borrow(s);
+-    s = NULL;
+-
+-    LivePollScope prev_scope = tl_live_poll;
+-    tl_live_poll = (LivePollScope){
+-        .fn = on_live,
+-        .ctx = ctx,
+-        .active = (on_live != NULL),
+-        .in_appkit_send = false,
+-        .in_callback = false,
+-    };
+-
++// Dispatches AppKit's events, waiting up to `wait_ms` for the first unless one is pending.
++static void poll_pump(bool has_pending, uint64_t wait_ms) {
+     @autoreleasepool {
+         NSDate *until = (has_pending || wait_ms == 0uLL)
+             ? [NSDate distantPast]
+@@ -3374,6 +3422,58 @@ static uint64_t blood_ui_poll_impl(
+         }
+         [NSApp updateWindows];
+     }
++}
++
++static uint64_t blood_ui_poll_impl(
++    uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap,
++    UiLiveEventFn on_live, uint64_t ctx
++) {
++    if (!ev_buf || ev_cap == 0 || tl_live_poll.in_callback) return 0u;
++    MacShell *s = borrow_shell(host);
++    if (!s) return 0u;
++    if (s->headless) {
++        return poll_headless_shell(host, s, wait_ms, ev_buf, ev_cap, on_live, ctx);
++    }
++
++    flush_fd_overflow(host, s);
++    pthread_mutex_lock(&s->mu);
++    (void)inbox_flush_quit_locked(s);
++    (void)inbox_flush_repaint_locked(s);
++    bool wake_pending = s->wake_pending || s->fd_overflow || s->quit_pending;
++    s->wake_pending = false;
++    pthread_mutex_unlock(&s->mu);
++    // Check all live shell inboxes before blocking on NSApp; wait_ms == 0 is strictly non-blocking.
++    bool has_pending = any_live_inbox_pending();
++    if (wake_pending) has_pending = true;
++    // Release the slot borrow before pumping NSApp so modal callbacks can present or close
++    // any shell cleanly without deferring teardown on UiHostTable's in-flight drain.
++    end_shell_borrow(s);
++    s = NULL;
++
++    LivePollScope prev_scope = tl_live_poll;
++    tl_live_poll = (LivePollScope){
++        .fn = on_live,
++        .ctx = ctx,
++        .active = (on_live != NULL),
++        .in_appkit_send = false,
++        .in_callback = false,
++    };
++
++    if (g_side.waiting) {
++        // AppKit's loop, waiting on the side stack, goes on: the next step or its end, then the
++        // rest of the pump. Another shell's poll leaves it waiting for its own, and so does the
++        // first poll of the shell it is for after another shell's poll took the step: that one
++        // returns the step's event first, so its frame is drawn before AppKit moves on.
++        if (g_side.host == host && !g_side.owed) side_run();
++    } else if (side_ready()) {
++        g_side.has_pending = has_pending;
++        g_side.wait_ms = wait_ms;
++        side_run();
++    } else {
++        poll_pump(has_pending, wait_ms);
++    }
++    // This poll returns the waiting step's event (drained below): the shell's next poll goes on.
++    if (g_side.waiting && g_side.host == host) g_side.owed = false;
+ 
+     tl_live_poll = prev_scope;
+ 
+@@ -3404,7 +3504,7 @@ uint64_t blood_ui_poll_live(
+ }
+ 
+ void blood_ui_wait(uint64_t wait_ms) {
+-    if (wait_ms == 0uLL || tl_live_poll.in_callback || any_scripted_headless() || any_live_inbox_pending() ||
++    if (wait_ms == 0uLL || tl_live_poll.in_callback || g_side.waiting || any_scripted_headless() || any_live_inbox_pending() ||
+         any_headless_inbox_pending()) {
+         return;
+     }
+diff --git a/pkg/ui/mac/side_stack_mac.c b/pkg/ui/mac/side_stack_mac.c
+new file mode 100644
+index 0000000..37e7d67
+--- /dev/null
++++ b/pkg/ui/mac/side_stack_mac.c
+@@ -0,0 +1,38 @@
++// The side stack of shell_mac.m (A live resize the Blood loop draws): a stack of its own on the
++// main thread, which blood_ui_poll's pump of AppKit's events runs on, so that AppKit's
++// live-resize loop can hand each step's frame back to the Blood loop. ucontext's routines want
++// _XOPEN_SOURCE, which the Cocoa headers do not, so they live in this file.
++#define _XOPEN_SOURCE 600
++#define _DARWIN_C_SOURCE
++#include <stdbool.h>
++#include <stddef.h>
++#include <sys/mman.h>
++#include <ucontext.h>
++#include <unistd.h>
++
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++
++static ucontext_t g_poll;
++static ucontext_t g_side;
++
++// Makes the stack (8 MB, as the main thread's, with a guard page under it) and readies it to
++// start at `entry`, which never returns.
++bool ui_side_init(void (*entry)(void)) {
++    size_t page = (size_t)sysconf(_SC_PAGESIZE);
++    size_t size = (size_t)8 << 20;
++    void *base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (base == MAP_FAILED) return false;
++    (void)mprotect(base, page, PROT_NONE);
++    if (getcontext(&g_side) != 0) return false;
++    g_side.uc_stack.ss_sp = (char *)base + page;
++    g_side.uc_stack.ss_size = size - page;
++    g_side.uc_link = NULL;
++    makecontext(&g_side, entry, 0);
++    return true;
++}
++
++// From the poll's stack to the side stack, until it leaves.
++void ui_side_enter(void) { (void)swapcontext(&g_poll, &g_side); }
++
++// From the side stack back to the poll's, until it enters again.
++void ui_side_leave(void) { (void)swapcontext(&g_side, &g_poll); }
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index ce00934..69c0446 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -19,7 +19,7 @@ Package {
+         // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
+         common: Link { include_dirs: ["."] }
+         macos: Link {
+-            c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
++            c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m", "mac/side_stack_mac.c"]
+             include_dirs: ["mac"]
+             c_flags: ["-std=c23", "-fobjc-arc"]
+             frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
