@@ -1,0 +1,25 @@
+namespace writer.rescue
+
+test "a copy of unsaved text comes back until it is dropped or saved" {
+    provide { std.sys.SystemFs } {
+        let blog = "/tmp/writer-rescue-test"
+        let disk = "+++\ntitle = \"T\"\n+++\nOne.\n"
+        std.sys.Fs.make_dir_all("$blog/content/posts")?
+        std.sys.Fs.write("$blog/content/posts/a.md", std.bytes.of_str(disk))?
+        drop(blog, "a.md")
+        assert find(blog, "a.md", disk) is .None
+        assert waiting(blog) == ""
+        keep(blog, "a.md", "hash", "${disk}Two “quoted” \\ words.\n")
+        assert waiting(blog) == "a.md"
+        let k = find(blog, "a.md", disk) ?? Kept {}
+        assert k.base == "hash" && k.text == "${disk}Two “quoted” \\ words.\n"
+        // The file already holds it.
+        assert find(blog, "a.md", k.text) is .None
+        // Text without front matter is not a post.
+        keep(blog, "a.md", "hash", "Two.\n")
+        assert find(blog, "a.md", disk) is .None
+        drop(blog, "a.md")
+        assert waiting(blog) == ""
+        assert find(blog, "../a.md", disk) is .None
+    }
+}

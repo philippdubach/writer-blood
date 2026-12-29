@@ -99,4 +99,6 @@ fn shell(a: writer.app.App, mut s: ui.app.Shell<ui.app.Main, writer.app.Msg>) {
     })
     s.on_change({ info => writer.app.Msg.Size { info } })
     s.on_close(.Close)
+    // Quit in the menu or the Dock, and a shutdown, do not go through the window.
+    s.on_quit(.Close)
 }

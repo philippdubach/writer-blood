@@ -107,3 +107,39 @@ test "what a quit would lose" {
     a.checking = true
     assert a.pending() != ""
 }
+
+test "misspelled words keep their marks while the user types beside them" {
+    let old = "The wrod and the wodr."
+    let bad: Vec<(u64, u64)> = [(4, 8), (17, 21)]
+    assert writer.app.carried(bad, old, "The wrod and also the wodr.") == [(4, 8), (22, 26)]
+    assert writer.app.carried(bad, old, "The word and the wodr.") == [(17, 21)]
+    assert writer.app.carried(bad, old, "") == []
+    assert writer.app.carried(bad, old, old) == bad
+}
+
+test "the text on screen stays in its place when the width changes" {
+    provide { writer.layout.Ruler.Fixed } {
+        let md = ""
+        for i in 0..60 { md.push("\nParagraph $i with enough words in it to fill more than one line of the page, and then some more words after them.\n") }
+        let a = with(md)
+        a.check_open = false
+        a.w = 1180.0
+        a.relayout()
+        a.scroll = 3000.0
+        let (at, below) = a.hold() ?? (writer.edit.Pos {}, 0.0f32)
+        assert at.block > 5 && below >= 0.0 && below < 40.0
+        for w in [1000.0f32, 900.0, 700.0, 640.0, 777.0, 1180.0] {
+            a.w = w
+            a.relayout()
+            let (_, y, _) = a.page.caret(at)
+            assert std.f32.abs(writer.app.TOP + y - a.scroll - below) < 0.6
+        }
+        // Back at the old width the page is where it was.
+        assert std.f32.abs(a.scroll - 3000.0) < 0.6
+        // At the top it stays at the top.
+        a.scroll = 0.0
+        a.w = 700.0
+        a.relayout()
+        assert a.scroll == 0.0
+    }
+}

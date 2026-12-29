@@ -43,6 +43,10 @@ pub enum Msg {
     Blink { turn: u64 }
     Tick { turn: u64 }
     Pictures
+    /// Looks for misspelled words in the text on screen.
+    Spelling
+    /// Puts a copy of the unsaved text on disk.
+    Keep
     /// The mouse came to the number in the bar or left it; a moment later the statistics follow.
     Near { on: bool }
     Peek { turn: u64, open: bool }
@@ -57,6 +61,8 @@ pub enum Msg {
     Do { cmd: Cmd }
     /// The text field of the open panel changed.
     Field { text: str }
+    /// Selects the words that the search filled in, so that typing replaces them.
+    Preselect { text: str }
     /// Enter in that field, or the panel's main button.
     Go
     /// A row, chip or button of the open panel.
@@ -173,6 +179,11 @@ pub struct App {
     pub rest_text: str = ""
     pub rest_scroll: f32 = 0.0
     pub scroll: f32 = 0.0
+    /// The text that stays in its place while the width changes, how far it is below the page's top
+    /// edge, and the scrolling that this gave last time.
+    pub held: Option<(writer.edit.Pos, f32, f32)> = .None
+    /// Where the user was in the posts opened before, with the hash of each file.
+    pub places: std.Map<str, (str, f32, writer.edit.Sel)> = std.Map.new()
     /// The column the caret keeps to while it moves up and down.
     pub want_x: Option<f32> = .None
     pub drag: Drag = .None
@@ -207,6 +218,8 @@ pub struct App {
     pub toast_turn: u64 = 0
     /// An error stays until the user closes it.
     pub toast_bad: bool = false
+    /// The note about text that came back stays as long, until the text is saved or dropped.
+    pub toast_back: bool = false
     /// What the last save did, for the bar.
     pub status: str = ""
     pub pick: u64 = 0
@@ -247,6 +260,15 @@ pub struct App {
     pub looks: std.json.Value = std.json.Value.Null
     /// Misspelled words by the change count of their block.
     pub spell: std.Map<u64, Vec<(u64, u64)>> = std.Map.new()
+    pub spell_due: bool = false
+    /// The caret's block as it was last: its stable number, change count, text and misspelled words. While the user
+    /// types there, those words keep their marks until the next look.
+    pub word_id: u64 = 0
+    pub word_rev: u64 = 0
+    pub word_text: str = ""
+    pub words: Vec<(u64, u64)> = []
+    /// A copy of the unsaved text will be written in a moment.
+    pub keep_due: bool = false
 
     pub check_open: bool = false
     pub goals_open: bool = false
@@ -324,7 +346,10 @@ pub const AT_ONCE: u64 = 6
 
 // --- Measures ---
 
-pub fn App.side_w(a: App) -> f32 { if a.prefs.side { SIDE } else { 0.0 } }
+/// Whether the sidebar shows. In a narrow window it makes room for the text while the check is open.
+pub fn App.side_on(a: App) -> bool { a.prefs.side && !(a.check_open && a.w < SIDE + CHECK + 336.0) }
+
+pub fn App.side_w(a: App) -> f32 { if a.side_on() { SIDE } else { 0.0 } }
 
 /// The width of the editing area between the sidebar and the check.
 pub fn App.area(a: App) -> f32 { a.w - a.side_w() - if a.check_open { CHECK } else { 0.0 } }
@@ -349,10 +374,27 @@ pub fn App.max_scroll(a: App) -> f32 {
 /// Brings the layout up to date with the text and the window.
 pub fn App.relayout(mut a: App) needs { writer.layout.Ruler } {
     let col = a.column()
+    let held: Option<(writer.edit.Pos, f32)> = if a.page.width != col { a.hold() } else { .None }
     let pics = std.mem.take(mut a.pics)
     a.page.update(a.ed.doc, col) { b => art_size(pics, b, col) }
     a.pics = move pics
+    if held is .Some((at, below)) { let (_, y, _) = a.page.caret(at); a.scroll = TOP + y - below }
     a.scroll = std.f32.max(0.0, std.f32.min(a.scroll, a.max_scroll()))
+    if held is .Some((at, below)) { a.held = .Some((at, below, a.scroll)) }
+}
+
+/// The first line that is whole on screen and its distance from the page's top edge. During one resize
+/// it is the same place every time, so that the text does not creep.
+fn App.hold(a: App) -> Option<(writer.edit.Pos, f32)> {
+    if a.scroll <= TOP || a.page.laid.len() != a.ed.doc.blocks.len() { return .None }
+    if a.held is .Some((at, below, scroll)) && scroll == a.scroll && at.block < a.page.laid.len() && at.at <= a.ed.block(at.block).text.len() { return .Some((at, below)) }
+    let i = a.page.block_at(a.scroll - TOP)
+    if a.page.laid[i].rev != a.ed.block(i).rev || a.page.laid[i].pos.len() != a.ed.block(i).text.len() + 1 { return .None }
+    let at = a.page.hit(a.ed.doc, 0.0, a.scroll - TOP + 24.0)
+    let (_, y, _) = a.page.caret(at)
+    // Of a picture that is partly above the edge, what follows it stays.
+    if TOP + y < a.scroll && a.page.laid[at.block].folded && at.block + 1 < a.page.laid.len() { at = writer.edit.Pos { block: at.block + 1, at: 0 }; y = a.page.caret(at).1 }
+    .Some((at, TOP + y - a.scroll))
 }
 
 pub fn App.reveal(mut a: App) { let at = a.ed.sel.head; a.reveal_at(at, 60.0) }
@@ -376,6 +418,8 @@ pub fn field_id(p: Panel) -> ui.Id {
 // --- Opening and saving ---
 
 pub fn App.say(mut a: App, mut c: ui.Cmds<Msg>, text: str) {
+    // The note about changes that came back is worth more than news about a pull.
+    if a.toast_back { return }
     a.toast = text.clone()
     a.toast_bad = false
     a.toast_turn += 1
@@ -386,6 +430,7 @@ pub fn App.say(mut a: App, mut c: ui.Cmds<Msg>, text: str) {
 pub fn App.complain(mut a: App, text: str) {
     a.toast = text.clone()
     a.toast_bad = true
+    a.toast_back = false
     a.toast_turn += 1
 }
 
@@ -477,8 +522,13 @@ pub fn fit(text: str, size: f32, width: f32) -> str needs { writer.layout.Ruler 
 
 pub fn App.load(mut a: App, file: str) needs { std.sys.Fs, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
     let text = writer.posts.read(a.blog, file) ?? { a.complain("$file cannot be read."); return }
+    if a.file != "" && a.show is .Rich { a.places.insert(a.file.clone(), (a.base.clone(), a.scroll, a.ed.sel)) }
     a.leave_nothing()
     a.base = writer.posts.hash_of(text)
+    // Text that a crash or a power cut kept from being saved. When the file changed since then, its
+    // old hash makes the next save ask which of the two stays.
+    let kept = writer.rescue.find(a.blog, file, text)
+    if kept is .Some(k) { a.base = k.base.clone(); text = k.text.clone() }
     a.date = writer.posts.front_value(text, "date")
     a.ed = writer.edit.Ed.open_post(writer.doc.parse(text), writer.posts.front_value(text, "title"))
     a.page = writer.layout.Page {}
@@ -489,9 +539,16 @@ pub fn App.load(mut a: App, file: str) needs { std.sys.Fs, std.sys.Process, ui.W
     a.file = file.clone()
     a.name = fit(file, 12.5, 190.0)
     a.scroll = 0.0
+    a.held = .None
+    if a.places.lookup(file) is .Some((base, scroll, sel)) && base == a.base && kept is .None {
+        a.ed.sel = writer.edit.Sel { anchor: a.ed.clamp(sel.anchor), head: a.ed.clamp(sel.head) }
+        a.scroll = scroll
+    }
     a.unsaved = false
     a.status = ""
     a.seen = 0
+    if a.toast_back { a.toast = ""; a.toast_back = false }
+    if kept is .Some(_) { a.complain("Changes you had not saved are back. Save them, or open another post and choose Don't save."); a.toast_bad = false; a.toast_back = true }
     if whole(a.ed) != text { a.complain("Warning: this post does not come back exactly as it was. Check the changes after saving.") }
     // The sidebar shows the open post.
     let year = ""
@@ -512,6 +569,8 @@ fn App.leave_nothing(mut a: App) needs { ui.WindowHost, std.sys.Process } {
     a.asked = []
     a.slash_at = .None
     a.spell = std.Map.new()
+    a.word_id = 0
+    a.word_rev = 0
     a.found = std.Map.new()
     a.show = .Rich
     a.rest = .None
@@ -630,10 +689,11 @@ fn App.save(mut a: App, mut c: ui.Cmds<Msg>, force: bool) -> bool needs { std.sy
     match writer.posts.save(a.blog, a.file, text, a.base, std.sys.Clock.wall().ns, force) {
         .Done { hash } => {
             a.base = hash
+            writer.rescue.drop(a.blog, a.file)
             a.seen = 0
             let now = std.sys.Clock.wall()
             a.status = "Saved ${writer.posts.iso(writer.posts.local(now.ns, std.sys.Clock.zone_offset(now) ?? 0))[11..16]}"
-            if a.toast_bad { a.toast = "" }
+            if a.toast_bad || a.toast_back { a.toast = ""; a.toast_back = false }
             a.list_one()
             a.start(mut c, .State, ["state", a.blog.clone()])
             true
@@ -714,7 +774,7 @@ fn App.press(mut a: App, mut c: ui.Cmds<Msg>, e: ui.InputEvent, right: bool, cli
     if right {
         // A right click on a misspelled word offers other spellings.
         let rev = a.ed.block(p.block).rev
-        for (from, to) in a.spell.lookup(rev) ?? [] {
+        for (from, to) in a.bad_words(rev) {
             if from <= p.at && p.at <= to && to <= text.len() {
                 a.spot = Spot { block: p.block, from, to }
                 a.guesses = writer.mac.guesses(text[from..to])
@@ -1007,10 +1067,12 @@ fn App.edit(mut a: App, cmd: Cmd) -> bool needs { ui.WindowHost, writer.mac.Mac 
 }
 
 pub fn App.run(mut a: App, mut c: ui.Cmds<Msg>, cmd: Cmd) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler, writer.mac.Mac } {
-    if a.edit(cmd) { a.relayout(); a.reveal(); a.wake(mut c); c.focus(page_id()); return }
+    // A command brings the cursor into view only when it changes something there.
+    if a.edit(cmd) { a.relayout(); if !(cmd is .All | .Copy) { a.reveal() }; a.wake(mut c); c.focus(page_id()); return }
     match cmd {
         .Save => { let _ = a.save(mut c, false) }
-        .Side => { a.prefs.side = !a.prefs.side; a.keep() }
+        // A sidebar that made room for the check comes back in its place.
+        .Side => if a.prefs.side && !a.side_on() { a.check_open = false; a.seen = 0 } else { a.prefs.side = !a.prefs.side; a.keep() }
         .New => a.leave(mut c, .New)
         .Quit => a.quit(mut c)
         .Source => { if a.show is .Source { let _ = a.back(mut c) } else if a.back(mut c) { a.enter(.Source) }; c.focus(page_id()) }
@@ -1082,6 +1144,7 @@ fn App.open_find(mut a: App, mut c: ui.Cmds<Msg>) {
         if t.trim() != "" && !t.contains("\n") && !t.contains("\t") { what = move t }
     }
     a.open_panel(mut c, .Find)
+    if what != "" { c.after(std.time.Duration { ns: 20_000_000 }, .Preselect { text: what.clone() }) }
     a.look_for(what)
 }
 
@@ -1152,7 +1215,8 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             if !quiet { writer.mac.menus(a.host) }
             if a.prefs.zoom != 100 { let _ = ui.WindowHost.set_ui_scale(a.host, a.prefs.zoom * 10) }
             a.list()
-            let first = if file != "" { file.clone() } else if a.posts.len() > 0 { a.posts[0].file.clone() } else { "" }
+            let kept = if file == "" { writer.rescue.waiting(a.blog) } else { "" }
+            let first = if file != "" { file.clone() } else if kept != "" { kept } else if a.posts.len() > 0 { a.posts[0].file.clone() } else { "" }
             if first != "" { a.load(first) }
             c.focus(page_id())
             a.start(mut c, .Keys, ["keys"])
@@ -1165,17 +1229,18 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             if info.focused { a.dark = a.night || writer.mac.dark(); a.look_again(mut c) }
             if wide { a.panel = if a.panel is .Spell | .Issue { .None } else { a.panel } }
         }
+        .Spelling => { a.spell_due = false; a.spell_visible() }
+        .Keep => { a.keep_due = false; a.keep_text(); return }
         .Pictures => { a.start_pictures(mut c); a.pics_due = false }
         .Blink { turn } => {
             if turn != a.blink { return }
             a.caret_on = !a.caret_on
             a.dark = a.night || writer.mac.dark()
-            a.spell_visible()
             if a.focused || a.pad.focused || a.ask.focused { c.after(std.time.Duration { ns: 530_000_000 }, .Blink { turn }) } else { a.caret_on = true }
             return
         }
         .Tick { turn } => { if turn != a.look_turn { return }; a.tick(mut c) }
-        .Hush { turn } => { if turn == a.toast_turn { a.toast = "" }; return }
+        .Hush { turn } => { if turn == a.toast_turn { a.toast = ""; a.toast_back = false }; return }
         .Near { on } => {
             if on == a.near { return }
             a.near = on
@@ -1222,7 +1287,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             .Wheel { dy, .. } => { a.scroll += dy; if a.panel is .Spell | .Issue { a.panel = .None } }
             .Text { text } => { a.composing = ""; a.ed.type_text(text); if text == "/" { a.open_slash() }; if a.show is .Rich { let _ = a.ed.close_marker() }; a.want_x = .None; a.pick = 0; a.wake(mut c); show = true }
             .Composing { text, .. } => { a.composing = text.clone(); show = true }
-            .Key { key, .. } => { if a.key(mut c, key, e.mods) { a.wake(mut c); show = true } }
+            .Key { key, .. } => { if a.key(mut c, key, e.mods) { a.wake(mut c); show = !(key is .Char { .. } && e.mods.cmd) } }
             _ => return
         }
         .Ask { e } => a.ask_input(mut c, e)
@@ -1237,6 +1302,11 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             if a.panel is .Find { a.look_for(text) }
             else if a.panel is .Publish && text.len() > 200 { a.text = text[0..text.floor_char_boundary(200)].clone() }
             else { a.text = move text }
+        }
+        .Preselect { text } => {
+            // The field knows Cmd+A; by now it is drawn and has the keyboard.
+            if a.panel is .Find && a.text == text && !a.focused { let _ = ui.WindowHost.post_event(a.host, ui.engine.EV_KEY.to_u64(), 1, 97, 0) }
+            return
         }
         .Go => a.go(mut c)
         .Pick { i } => a.picked(mut c, i)
@@ -1288,6 +1358,7 @@ fn App.settle(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock
     if fresh {
         a.seen = a.ed.rev
         a.unsaved = a.file != "" && writer.posts.hash_of(a.file_text()) != a.base
+        if !a.keep_due && a.file != "" { a.keep_due = true; c.after(std.time.Duration { ns: 1_000_000_000 }, .Keep) }
         if a.unsaved { a.status = "" }
         if a.show is .Rich {
             a.date = writer.posts.front_value(a.ed.doc.front, "date")
@@ -1307,9 +1378,20 @@ fn App.settle(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock
     }
     a.lay_cards()
     a.relayout()
+    a.carry_spelling()
+    if !a.spell_due && a.unspelled() is .Some(_) { a.spell_due = true; c.after(std.time.Duration { ns: 60_000_000 }, .Spelling) }
     // The text is drawn first; starting the helpers that read pictures takes longer than the text.
     // They start several at a time, once half of the last ones are done.
     if !a.pics_due && a.loading() * 2 <= AT_ONCE && a.next_picture() is .Some(_) { a.pics_due = true; c.after(std.time.Duration { ns: 16_000_000 }, .Pictures) }
+}
+
+/// Writes the copy of the unsaved text, or deletes it when nothing is unsaved.
+fn App.keep_text(a: App) needs { std.sys.Fs } {
+    if a.file == "" { return }
+    if !a.unsaved { writer.rescue.drop(a.blog, a.file); return }
+    let text = a.file_text()
+    // Half-written front matter could not be opened again, so the copy before it stays.
+    if a.wrong_with(text) == "" { writer.rescue.keep(a.blog, a.file, a.base, text) }
 }
 
 /// Reads the post again when another program changed it and nothing here is unsaved.

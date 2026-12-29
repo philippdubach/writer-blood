@@ -1,0 +1,38 @@
+/// Keeps a copy of unsaved text on disk, so that a crash or a power cut costs one second of work.
+namespace writer.rescue
+
+/// The text as it would have been saved, and the hash of the file it was opened from.
+@derive(std.Json)
+pub struct Kept { pub base: str = "", pub text: str = "" }
+
+priv fn path_of(blog: str, file: str) -> str { "$blog/tmp/post-editor-unsaved/$file.json" }
+
+pub fn keep(blog: str, file: str, base: str, text: str) needs { std.sys.Fs } {
+    if !writer.posts.safe_name(file) { return }
+    std.sys.Fs.make_dir_all("$blog/tmp/post-editor-unsaved") ?? return
+    std.sys.Fs.write_atomic(path_of(blog, file), std.bytes.of_str(std.json.encode(Kept { base: base.clone(), text: text.clone() }))) ?? return
+}
+
+/// Deletes the copy, after a save or when the user drops the changes.
+pub fn drop(blog: str, file: str) needs { std.sys.Fs } {
+    if !writer.posts.safe_name(file) { return }
+    std.sys.Fs.remove(path_of(blog, file)) ?? return
+}
+
+/// The copy of `file`, when it holds something that `now`, the file on disk, does not.
+pub fn find(blog: str, file: str, now: str) -> Option<Kept> needs { std.sys.Fs } {
+    if !writer.posts.safe_name(file) { return .None }
+    let k = std.json.decode<Kept>(std.sys.Fs.read_text(path_of(blog, file)) ?? return .None) ?? return .None
+    if k.text == now || writer.doc.parse(k.text).front == "" { .None } else { .Some(move k) }
+}
+
+/// A post of the blog that has a copy, or nothing.
+pub fn waiting(blog: str) -> str needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("$blog/tmp/post-editor-unsaved") ?? [] {
+        if !e.name.ends_with(".json") { continue }
+        let file = e.name[0..e.name.len() - 5].clone()
+        let now = writer.posts.read(blog, file) ?? continue
+        if find(blog, file, now) is .Some(_) { return file }
+    }
+    ""
+}

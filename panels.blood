@@ -21,7 +21,10 @@ fn draw_panels(mut v: ui.View<Msg>, a: App, k: Look) {
         .Find => float(mut v, k, "float", a.w - a.check_w() - right(360.0), BAR + 6.0, 360.0, 6.0, .Open) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 line_field(mut v, k, "Find in the post", a.text)
-                words(mut v, "count", if a.text == "" { "" } else if a.hits.len() == 0 { "No matches" } else { "${a.hit + 1} of ${a.hits.len()}" }, 12.0, PLAIN, k.muted)
+                // The same width for every count, or the field would change its size while the user types.
+                v.row("matches", ui.Box { w: .Fixed { pt: 78.0 }, h: .Hug, justify: .End }) { mut v =>
+                    words(mut v, "count", if a.text == "" { "" } else if a.hits.len() == 0 { "No matches" } else { "${a.hit + 1} of ${a.hits.len()}" }, 12.0, PLAIN, k.muted)
+                }
                 icon(mut v, k, "back", "Previous match", "chevron.up", false, .Do { cmd: .Back })
                 icon(mut v, k, "next", "Next match", "chevron.down", false, .Do { cmd: .Next })
                 icon(mut v, k, "close", "Close", "xmark", false, .Shut)
@@ -109,7 +112,7 @@ fn draw_panels(mut v: ui.View<Msg>, a: App, k: Look) {
                 let st = v.style(ui.Style { color: .Some(k.heading), font })
                 v.text_box("text", a.toast, .Fixed { pt: wide }, .Hug, st)
                 // What went wrong stays until the user has read it.
-                if a.toast_bad { btn(mut v, k, "close", "Close", .Quiet, true, .Hush { turn: a.toast_turn }) }
+                if a.toast_bad || a.toast_back { btn(mut v, k, "close", "Close", .Quiet, true, .Hush { turn: a.toast_turn }) }
             }
         }
     }

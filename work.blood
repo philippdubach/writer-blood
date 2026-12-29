@@ -268,14 +268,56 @@ fn App.take_picture(mut a: App, name: str, path: str) needs { std.sys.Fs, ui.Win
 
 // --- Spelling ---
 
-/// Checks the blocks on screen that changed since their last check.
-fn App.spell_visible(mut a: App) needs { writer.mac.Mac } {
-    if !(a.show is .Rich) || a.page.laid.len() != a.ed.doc.blocks.len() { return }
+/// The next block on screen that still needs a look.
+fn App.unspelled(a: App) -> Option<u64> {
+    if !(a.show is .Rich) || a.page.laid.len() != a.ed.doc.blocks.len() { return .None }
     let i = a.page.block_at(a.scroll - TOP)
     while i < a.page.laid.len() && a.page.tops[i] < a.scroll + a.view_h() {
         let b = a.ed.block(i)
+        if !(b.kind.is_source() || b.text == "" || a.spell.contains(b.rev)) { return .Some(i) }
         i += 1
-        if b.kind.is_source() || b.text == "" || a.spell.contains(b.rev) { continue }
+    }
+    .None
+}
+
+/// The misspelled words of the block with this change count, as far as they are known.
+fn App.bad_words(a: App, rev: u64) -> Vec<(u64, u64)> {
+    if a.spell.lookup(rev) is .Some(known) { return known.clone() }
+    if rev == a.word_rev { a.words.clone() } else { [] }
+}
+
+/// Moves the marks of the caret's block along with a change in it, until the next look.
+fn App.carry_spelling(mut a: App) {
+    let b = a.ed.block(a.ed.sel.head.block)
+    if b.rev == a.word_rev && !a.spell.contains(b.rev) { return }
+    let known = if a.spell.contains(b.rev) || a.word_id != b.id { a.bad_words(b.rev) } else { carried(a.bad_words(a.word_rev), a.word_text, b.text) }
+    a.word_id = b.id
+    a.word_rev = b.rev
+    a.word_text = b.text.clone()
+    a.words = move known
+}
+
+/// Where the words `bad` of `old` are in `new`, without those that the change touched.
+pub fn carried(bad: Vec<(u64, u64)>, old: str, new: str) -> Vec<(u64, u64)> {
+    let most = if old.len() < new.len() { old.len() } else { new.len() }
+    let head: u64 = 0
+    while head < most && old.byte(head) == new.byte(head) { head += 1 }
+    let tail: u64 = 0
+    while tail < most - head && old.byte(old.len() - 1 - tail) == new.byte(new.len() - 1 - tail) { tail += 1 }
+    let out: Vec<(u64, u64)> = []
+    for (from, to) in bad {
+        if to <= head { out.push((from, to)) }
+        else if from >= old.len() - tail { out.push((from + new.len() - old.len(), to + new.len() - old.len())) }
+    }
+    out
+}
+
+/// Looks up the words on screen for up to 4 ms; the rest follows in the next look.
+fn App.spell_visible(mut a: App) needs { writer.mac.Mac, std.sys.Clock } {
+    let until = std.sys.Clock.wall().ns + 4_000_000
+    while std.sys.Clock.wall().ns < until {
+        let i = a.unspelled() ?? return
+        let b = a.ed.block(i)
         let bad: Vec<(u64, u64)> = []
         for (from, to) in writer.mac.misspelled(b.text) {
             if to > b.text.len() { continue }
@@ -936,7 +978,7 @@ fn App.picked(mut a: App, mut c: ui.Cmds<Msg>, i: u64) needs { std.sys.Fs, std.s
             else {
                 a.panel = .None
                 // A new draft still needs its title. Until then the changes stay on the page, unsaved.
-                if !(a.then is .New) { a.unsaved = false }
+                if !(a.then is .New) { a.unsaved = false; writer.rescue.drop(a.blog, a.file) }
                 a.go_on(mut c)
             }
         }

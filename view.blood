@@ -98,7 +98,7 @@ fn paint_under(mut v: ui.View<Msg>, a: App, k: Look, flags: Vec<(u64, writer.wor
     paint_selection(mut v, k, l, a.ed.sel, i, b.text.len(), x, y)
     paint_styles(mut v, k, l, x, y)
     let caret = a.ed.sel.head
-    for (from, to) in a.spell.lookup(b.rev) ?? [] {
+    for (from, to) in a.bad_words(b.rev) {
         // The word being typed is not wrong yet.
         if to > b.text.len() || (caret.block == i && from <= caret.at && caret.at <= to) { continue }
         for (left, _, wide, base) in spans_of(l, from, to, x, y) { dots(mut v, left, base + 3.0, wide, rgb(0xdc2626)) }
@@ -327,20 +327,23 @@ pub fn tools(a: App) -> Vec<(str, str, str, Cmd, bool)> {
 /// Whether saved edits or commits wait to be pushed.
 fn App.waiting(a: App) -> bool { a.git is .Some(g) && (g.files.len() > 0 || g.waiting > 0) }
 
-fn tiny(a: App) -> bool { a.area() < 360.0 }
+/// The bar's width without the space that the Mac's window buttons take when no sidebar is under them.
+fn bar_room(a: App) -> f32 { a.area() - if a.side_on() { 0.0 } else { 76.0 } }
+
+fn tiny(a: App) -> bool { bar_room(a) < 360.0 }
 
 /// The space between the bar's buttons: none in a window so narrow that Save would not fit.
-fn tool_gap(a: App) -> f32 { if a.area() < 400.0 { 0.0 } else { 2.0 } }
+fn tool_gap(a: App) -> f32 { if bar_room(a) < 400.0 { 0.0 } else { 2.0 } }
 
 fn draw_bar(mut v: ui.View<Msg>, a: App, k: Look) {
     let bar = v.style(ui.Style { bg: .Some(k.paper), clip_children: true })
     // Without the sidebar the Mac's window buttons stand at the left end.
-    v.row("bar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: BAR }, align: .Center, gap: tool_gap(a), pad: ui.Insets { left: if !a.prefs.side { 88.0 } else if tool_gap(a) == 0.0 { 5.0 } else { 12.0 }, right: 14.0 } }) { mut v =>
+    v.row("bar", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: BAR }, align: .Center, gap: tool_gap(a), pad: ui.Insets { left: if !a.side_on() { 88.0 } else if tool_gap(a) == 0.0 { 5.0 } else { 12.0 }, right: 14.0 } }) { mut v =>
         if !tiny(a) {
             icon(mut v, k, "side", "Show or hide the posts", "sidebar.left", false, .Do { cmd: .Side })
             icon(mut v, k, "new", "New draft", "square.and.pencil", false, .Do { cmd: .New })
         }
-        let room = a.area()
+        let room = bar_room(a)
         if a.file != "" && room > 520.0 {
             let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(k.muted), hover_color: .Some(k.heading), font: ui.Font.sized(12.5, PLAIN), pad: ui.Insets.xy(8.0, 6.0), radius: 7.0, hover_bg: .Some(k.hover) })
             v.button_box("file", a.name, .Hug, .Fixed { pt: 28.0 }, st, .Do { cmd: .Reveal })
@@ -349,7 +352,7 @@ fn draw_bar(mut v: ui.View<Msg>, a: App, k: Look) {
         let status = if a.unsaved { "Unsaved changes" } else { a.status }
         if status != "" && room > 780.0 { v.spacer("before", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }); words(mut v, "status", status, 12.5, PLAIN, k.muted) }
         v.space()
-        if !(a.show is .Front) && a.file != "" && room > 420.0 {
+        if !(a.show is .Front) && a.file != "" && room > 480.0 {
             let st = v.style(ui.Style { color: .Some(k.muted), hover_color: .Some(k.heading), font: ui.Font.sized(12.5, PLAIN), pad: ui.Insets.xy(8.0, 6.0), radius: 7.0, bg: .Some(if a.panel is .Stats { k.hover } else { ui.Color.clear() }), hover_bg: .Some(k.hover) })
             // Beside the check there is no room for a long line.
             let line = count_line(a)
@@ -369,7 +372,7 @@ fn draw_bar(mut v: ui.View<Msg>, a: App, k: Look) {
 /// The names of the bar's buttons, under the one the mouse is on. The toolkit's tooltip has no place of its own.
 fn draw_tips(mut v: ui.View<Msg>, a: App, k: Look) {
     if !(a.panel is .None) { return }
-    if a.over_on && a.prefs.side && a.over is .Some(i) && i < a.posts.len() {
+    if a.over_on && a.side_on() && a.over is .Some(i) && i < a.posts.len() {
         let p = a.posts[i]
         let more = if p.draft && p.unlisted { " (draft, unlisted)" } else if p.draft { " (draft)" } else if p.unlisted { " (unlisted)" } else { "" }
         show_tip(mut v, k, "${p.title}$more", 24.0, a.over_y + 26.0)
@@ -382,7 +385,7 @@ fn draw_tips(mut v: ui.View<Msg>, a: App, k: Look) {
         let (key, label) = list[i]
         if !v.hover_within(bar.child(key)) { continue }
         let wide = v.measure_text(label, ui.Font.sized(12.0, PLAIN)) + 18.0
-        let start = a.side_w() + if a.prefs.side { 12.0 } else { 88.0 }
+        let start = a.side_w() + if a.side_on() { 12.0 } else { 88.0 }
         let step = 30.0 + tool_gap(a)
         // The right group ends with Save (about 56 wide), then come the buttons, 32 apart when there is room.
         let mid = if i < 2 { start + 15.0 + step * i.to_f32() } else if i == 2 { start + 110.0 } else { a.w - (if a.check_open { CHECK } else { 0.0 }) - 14.0 - 56.0 - 10.0 - step * (list.len() - i).to_f32() + 17.0 }
@@ -417,7 +420,7 @@ pub fn draw(_id: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     }
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("base", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if a.prefs.side { draw_side(mut v, a, k) }
+            if a.side_on() { draw_side(mut v, a, k) }
             v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 draw_bar(mut v, a, k)
                 draw_page(mut v, a, k)
