@@ -1,0 +1,21 @@
+namespace writer.jobs
+
+test "picture jobs start together and take any file name as it is" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        // Always the same folder, so repeated tests leave only a few small files.
+        let dir = "/tmp/writer-jobs-test"
+        std.sys.Fs.make_dir_all(dir)?
+        let names = ["plain.png", "two words.png", "a \"quote\" $$(false) `false`; $$HOME *.png"]
+        let wanted: Vec<(str, str)> = []
+        for i in 0..names.len() { wanted.push((names[i].clone(), "$dir/${i + 1}")) }
+        let got = start_pictures("/bin/echo", "/the blog", wanted)
+        assert got.len() == 3
+        for i in 0..names.len() {
+            let turns: u64 = 0
+            while got[i].running() && turns < 200 { std.sys.Clock.sleep(std.time.millis(10)); turns += 1 }
+            assert got[i].base == "$dir/${i + 1}"
+            assert std.sys.Fs.read_text("$dir/${i + 1}.out")? == "--job picture /the blog ${names[i]} $dir/${i + 1}.rgba 1440\n"
+        }
+        assert start_pictures("/bin/echo", "/the blog", []).len() == 0
+    }
+}

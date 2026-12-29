@@ -1,5 +1,5 @@
 /// Slow work in the background: each job is a second process, and its answer lands in files that
-/// the window looks at a few times a second.
+/// the window looks at, often at first and then less.
 namespace writer.jobs
 
 @derive(Eq, Show)
@@ -34,6 +34,25 @@ pub fn start(base: str, kind: Kind, folder: str, program: str, args: Vec<str>, s
     } catch { _ => return .None }
     let pid = std.num.parse_u64(o.stdout.trim()) ?? return .None
     .Some(Job { kind: kind.clone(), base: base.clone(), pid })
+}
+
+/// Starts one picture job for each (name, base) with a single shell: starting a shell takes several
+/// milliseconds, and the window waits for it. Each job writes its picture to `$base.rgba`.
+pub fn start_pictures(program: str, blog: str, wanted: Vec<(str, str)>) -> Vec<Job> needs { std.sys.Process } {
+    let c = std.sys.command("/bin/sh")
+    for a in ["-c", "cd /; blog=$$1; shift; while [ $$# -gt 1 ]; do \"$$0\" --job picture \"$$blog\" \"$$1\" \"$$2.rgba\" 1440 >\"$$2.out\" 2>\"$$2.err\" </dev/null & echo $$!; shift 2; done"] { std.sys.arg(mut c, a) }
+    std.sys.arg(mut c, program)
+    std.sys.arg(mut c, blog)
+    for (name, base) in wanted { std.sys.arg(mut c, name); std.sys.arg(mut c, base) }
+    let o = try { std.sys.Process.run_status(c)? } catch { _ => return [] }
+    let out: Vec<Job> = []
+    let i: u64 = 0
+    for line in o.stdout.lines() {
+        let pid = std.num.parse_u64(line.trim()) ?? continue
+        if i < wanted.len() { let (name, base) = wanted[i]; out.push(Job { kind: .Picture { name: name.clone() }, base: base.clone(), pid }) }
+        i += 1
+    }
+    out
 }
 
 pub fn Job.running(j: Job) -> bool needs { std.sys.Process } {

@@ -18,7 +18,19 @@ fn App.start_program(mut a: App, mut c: ui.Cmds<Msg>, kind: writer.jobs.Kind, fo
     std.sys.Fs.make_dir_all(a.dir) ?? return
     a.job_no += 1
     if writer.jobs.start("${a.dir}/${a.job_no}", kind, folder, program, args, secret) is .Some(j) { a.jobs.push(j.clone()) }
-    if !a.ticking && a.jobs.len() > 0 { a.ticking = true; c.after(DEEPER, .Tick) }
+    // A new job may end within a few milliseconds, so the looks start close together again.
+    a.look_in = SOON
+    a.look_later(mut c)
+}
+
+/// Looks at the jobs after `look_in`. An earlier appointment no longer counts.
+fn App.look_later(mut a: App, mut c: ui.Cmds<Msg>) {
+    if a.jobs.len() == 0 { return }
+    // The preview server runs for hours, so once it answers it needs no close watch.
+    let only = true
+    for j in a.jobs { if !(j.kind is .Preview) || a.starting { only = false } }
+    a.look_turn += 1
+    c.after(std.time.Duration { ns: if only { 2_000_000_000 } else { a.look_in } }, .Tick { turn: a.look_turn })
 }
 
 /// Stops the jobs of a kind; their answers are dropped.
@@ -35,7 +47,9 @@ pub fn App.finish_all(mut a: App) needs { std.sys.Process, std.sys.Fs } {
 }
 
 fn App.tick(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
-    a.ticking = false
+    // Each wait is a quarter longer than the last, so a long job costs few looks.
+    a.look_in = std.num.min<i64>(a.look_in + a.look_in / 4, DEEPER)
+    let turn = a.look_turn
     let now = std.mem.take(mut a.jobs)
     let left: Vec<writer.jobs.Job> = []
     let done: Vec<writer.jobs.Job> = []
@@ -51,13 +65,8 @@ fn App.tick(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, 
         }
     }
     for j in done { a.done(mut c, j) }
-    if !a.ticking && a.jobs.len() > 0 {
-        a.ticking = true
-        // The preview server runs for hours, so once it answers it needs no close watch.
-        let only = true
-        for j in a.jobs { if !(j.kind is .Preview) || a.starting { only = false } }
-        c.after(if only { std.time.Duration { ns: 2_000_000_000 } } else { DEEPER }, .Tick)
-    }
+    // A job that `done` started has made the next appointment already.
+    if a.look_turn == turn { a.look_later(mut c) }
 }
 
 fn App.done(mut a: App, mut c: ui.Cmds<Msg>, j: writer.jobs.Job) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, writer.layout.Ruler } {
@@ -220,17 +229,23 @@ fn App.loading(a: App) -> u64 {
     n
 }
 
-/// Fetches at most three pictures at a time.
+/// Fetches the next pictures, so that at most `AT_ONCE` are on their way.
 fn App.start_pictures(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
-    let busy = a.loading()
-    while busy < 3 {
-        let i = a.next_picture() ?? return
+    std.sys.Fs.make_dir_all(a.dir) ?? return
+    let wanted: Vec<(str, str)> = []
+    while a.loading() < AT_ONCE {
+        let i = a.next_picture() ?? break
         a.pics[i].state = .Loading
-        busy += 1
-        let name = a.pics[i].name.clone()
-        let out = "${a.next_base()}.rgba"
-        a.start(mut c, .Picture { name: name.clone() }, ["picture", a.blog.clone(), name, out, "1440"])
+        a.job_no += 1
+        wanted.push((a.pics[i].name.clone(), "${a.dir}/${a.job_no}"))
     }
+    if wanted.len() == 0 { return }
+    let started = writer.jobs.start_pictures(a.me, a.blog, wanted)
+    // Without a job a picture would stay "loading" for ever.
+    for k in started.len()..wanted.len() { for p in mut a.pics { if p.name == wanted[k].0 { p.state = .Missing } } }
+    for j in started { a.jobs.push(j.clone()) }
+    a.look_in = SOON
+    a.look_later(mut c)
 }
 
 fn App.take_picture(mut a: App, name: str, path: str) needs { std.sys.Fs, ui.WindowHost } {

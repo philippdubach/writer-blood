@@ -41,7 +41,7 @@ pub enum Msg {
     /// The mouse and the keys on the question field of the rewrite and the footnote.
     Ask { e: ui.InputEvent }
     Blink { turn: u64 }
-    Tick
+    Tick { turn: u64 }
     Pictures
     /// The mouse came to the number in the bar or left it; a moment later the statistics follow.
     Near { on: bool }
@@ -236,7 +236,9 @@ pub struct App {
 
     pub jobs: Vec<writer.jobs.Job> = []
     pub job_no: u64 = 0
-    pub ticking: bool = false
+    /// The wait before the next look at the jobs, in ns, and the number of that look.
+    pub look_in: i64 = SOON
+    pub look_turn: u64 = 0
     pub streams: std.Map<str, JobStream> = std.Map.new()
 
     pub pics: Vec<Pic> = []
@@ -314,7 +316,11 @@ pub struct App {
 @derive(Copy, Eq, std.Show)
 pub enum Drag { None, Bar, Chars { from: writer.edit.Pos }, Words { from: writer.edit.Pos, to: writer.edit.Pos }, Blocks { block: u64 } }
 
-pub const DEEPER: std.time.Duration = std.time.Duration { ns: 120_000_000 }
+/// The first and the longest wait between two looks at the running jobs, in ns.
+pub const SOON: i64 = 8_000_000
+pub const DEEPER: i64 = 120_000_000
+/// Pictures fetched at the same time.
+pub const AT_ONCE: u64 = 6
 
 // --- Measures ---
 
@@ -1168,7 +1174,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             if a.focused || a.pad.focused || a.ask.focused { c.after(std.time.Duration { ns: 530_000_000 }, .Blink { turn }) } else { a.caret_on = true }
             return
         }
-        .Tick => { a.tick(mut c) }
+        .Tick { turn } => { if turn != a.look_turn { return }; a.tick(mut c) }
         .Hush { turn } => { if turn == a.toast_turn { a.toast = "" }; return }
         .Near { on } => {
             if on == a.near { return }
@@ -1302,7 +1308,8 @@ fn App.settle(mut a: App, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock
     a.lay_cards()
     a.relayout()
     // The text is drawn first; starting the helpers that read pictures takes longer than the text.
-    if !a.pics_due && a.loading() < 3 && a.next_picture() is .Some(_) { a.pics_due = true; c.after(std.time.Duration { ns: 16_000_000 }, .Pictures) }
+    // They start several at a time, once half of the last ones are done.
+    if !a.pics_due && a.loading() * 2 <= AT_ONCE && a.next_picture() is .Some(_) { a.pics_due = true; c.after(std.time.Duration { ns: 16_000_000 }, .Pictures) }
 }
 
 /// Reads the post again when another program changed it and nothing here is unsaved.
