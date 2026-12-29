@@ -1514,31 +1514,34 @@ static bool ui_ct_line_base_rtl(const uint8_t *text, uint64_t len, NSString *str
 }
 
 // Whether a caret stands before this unit in every font: no combining mark, joiner, surrogate,
-// carriage return or script that shapes several characters together.
+// tab, carriage return or script that shapes several characters together.
 static inline bool ui_ct_plain_unit(UniChar c) {
-    return (c >= 0x20u && c < 0x300u && c != 0x7Fu && c != 0xADu) || c == 0x09u || c == 0x0Au ||
+    return (c >= 0x20u && c < 0x300u && c != 0x7Fu && c != 0xADu) || c == 0x0Au ||
            (c >= 0x2010u && c <= 0x2027u) || (c >= 0x2030u && c <= 0x205Eu) || (c >= 0x20A0u && c <= 0x20BFu) ||
            (c >= 0x2190u && c <= 0x21FFu) || (c >= 0x2200u && c <= 0x22FFu);
 }
 
-// The carets inside a ligature such as "fi", whose first character is at `next - 1`: where the font
-// says, or evenly spread between its edges.
-static CFIndex ui_ct_split_ligature(CTFontRef font, CGGlyph glyph, float *caret, CFIndex next, CFIndex to,
-                                    double pen, double left, double right) {
-    CFIndex first = next - 1;
+// The carets inside a ligature such as "fi", whose first character is at `*next - 1`. Returns false
+// when the font does not say where they stand.
+static bool ui_ct_ligature_carets(CTFontRef font, CGGlyph glyph, float *caret, CFIndex *next, CFIndex to,
+                                  double pen, double width) {
+    if (*next == to) return true;
     CGFloat inside[8];
-    CFIndex known = font && next < to ? CTFontGetLigatureCaretPositions(font, glyph, inside, 8) : 0;
-    if (known == to - next && known <= 8) {
-        for (CFIndex i = 0; next < to; ++next, ++i) caret[next] = (float)(pen + inside[i]);
-        return next;
+    CFIndex known = font ? CTFontGetLigatureCaretPositions(font, glyph, inside, 8) : 0;
+    if (known != to - *next || known > 8) return false;
+    double before = 0.0;
+    for (CFIndex i = 0; i < known; ++i) {
+        // Some fonts give places outside the glyph.
+        if (inside[i] <= before || inside[i] >= width) return false;
+        before = inside[i];
+        caret[(*next)++] = (float)(pen + inside[i]);
     }
-    for (; next < to; ++next) caret[next] = (float)(left + (right - left) * (double)(next - first) / (double)(to - first));
-    return next;
+    return true;
 }
 
 // The table of `ui_ct_fill_caret_table` from the advances of the shaped glyphs, which already hold
-// the kerning. CTLineEnumerateCaretOffsets takes most of the time of a measurement. Returns false when the line holds text
-// in which carets are not simply the glyphs' edges.
+// the kerning. CTLineEnumerateCaretOffsets takes most of the time of a measurement. Returns
+// false when the line holds text in which carets are not simply the glyphs' edges.
 static bool ui_ct_fill_caret_plain(CTLineRef line, CFStringRef text, CFIndex utf16_len, float *caret, float *end) {
     CFStringInlineBuffer chars;
     CFStringInitInlineBuffer(text, &chars, CFRangeMake(0, utf16_len));
@@ -1549,9 +1552,7 @@ static bool ui_ct_fill_caret_plain(CTLineRef line, CFStringRef text, CFIndex utf
     CFIndex rc = runs ? CFArrayGetCount(runs) : 0;
     CFIndex next = 0;
     double pen = 0.0;
-    // CoreText puts the caret in the middle of the space that kerning adds or takes away.
     double kern = 0.0;
-    double left = 0.0;
     // The glyph before the current one, in case it is a ligature.
     CTFontRef last_font = NULL;
     CGGlyph last = 0;
@@ -1566,6 +1567,11 @@ static bool ui_ct_fill_caret_plain(CTLineRef line, CFStringRef text, CFIndex utf
         CFIndex n = CTRunGetGlyphCount(run);
         CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
         if (!font) return false;
+        // CoreText puts the caret in the middle of the space that kerning adds or takes away, but at
+        // the edge of the glyph when the font has feature settings.
+        CFArrayRef settings = CTFontCopyFeatureSettings(font);
+        double share = settings ? 0.0 : 0.5;
+        if (settings) CFRelease(settings);
         for (CFIndex done = 0; done < n; ) {
             CFIndex take = n - done < 256 ? n - done : 256;
             CTRunGetAdvances(run, CFRangeMake(done, take), adv);
@@ -1574,21 +1580,26 @@ static bool ui_ct_fill_caret_plain(CTLineRef line, CFStringRef text, CFIndex utf
             CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, glyphs, own, take);
             for (CFIndex g = 0; g < take; ++g) {
                 if (at[g] < next || at[g] >= utf16_len || (next == 0 && at[g] != 0)) return false;
-                next = ui_ct_split_ligature(last_font, last, caret, next, at[g], last_pen, left, pen - kern / 2.0);
-                left = pen - kern / 2.0;
-                caret[next++] = (float)left;
+                if (!ui_ct_ligature_carets(last_font, last, caret, &next, at[g], last_pen, pen - last_pen)) return false;
+                UniChar c = CFStringGetCharacterFromInlineBuffer(&chars, at[g]);
+                // A line break takes no space. In a font that kerns against it, CoreText moves the carets after it.
+                if (c == 0x0Au && (kern != 0.0 || adv[g].width != 0.0)) return false;
+                // CoreText sorts the carets when strong kerning moves a glyph back over the one before it.
+                if (c != 0x0Au && adv[g].width <= 0.0) return false;
+                caret[next++] = (float)(pen - kern * share);
                 last_font = font;
                 last = glyphs[g];
                 last_pen = pen;
-                // A line break has no width in the line, whatever its glyph's own width is.
-                kern = CFStringGetCharacterFromInlineBuffer(&chars, at[g]) < 0x20u ? 0.0 : adv[g].width - own[g].width;
+                // The width of a line break is not kerning.
+                kern = c == 0x0Au ? 0.0 : adv[g].width - own[g].width;
                 pen += adv[g].width;
             }
             done += take;
         }
     }
-    if (next == 0) return false;
-    (void)ui_ct_split_ligature(last_font, last, caret, next, utf16_len, last_pen, left, pen);
+    // CoreText leaves kerning out of the last glyph.
+    if (next == 0 || kern != 0.0) return false;
+    if (!ui_ct_ligature_carets(last_font, last, caret, &next, utf16_len, last_pen, pen - last_pen)) return false;
     *end = (float)pen;
     return true;
 }
