@@ -1,12 +1,11 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index c9b2ed2..1e7b2cd 100644
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -1510,6 +1510,97 @@
-         return true;
-     }
-     *out_rtl = false;
-+    return true;
-+}
-+
+@@ -1560,16 +1560,109 @@ static bool ui_ct_line_base_rtl(const uint8_t *text, uint64_t len, NSString *str
+     return true;
+ }
+ 
 +// Whether a caret stands before this unit in every font: no combining mark, joiner, surrogate,
 +// tab, carriage return or script that shapes several characters together.
 +static inline bool ui_ct_plain_unit(UniChar c) {
@@ -95,10 +94,12 @@
 +    if (next == 0 || kern != 0.0) return false;
 +    if (!ui_ct_ligature_carets(last_font, last, caret, &next, utf16_len, last_pen, pen - last_pen)) return false;
 +    *end = (float)pen;
-     return true;
- }
- 
-@@ -1519,10 +1610,12 @@
++    return true;
++}
++
+ // Populate one leading-edge caret offset per UTF-16 code unit in a single
+ // CTLineEnumerateCaretOffsets pass (avoiding CoreText's per-call O(N) scan inside
+ // CTLineGetOffsetForStringIndex). Callers must pass a zero-initialized `has_lead`
  // bitset of at least (utf16_len + 7) / 8 bytes. CoreText keeps the first leading edge
  // emitted for an index, and resolves mid-cluster units (low surrogates, combining marks,
  // ZWJ clusters, invisible format scalars) to the next following leading edge, or 0.0 if
@@ -114,7 +115,7 @@
      CTLineEnumerateCaretOffsets(line, ^(double offset, CFIndex charIndex,
                                          bool leadingEdge, bool *stop) {
          (void)stop;
-@@ -1592,6 +1685,7 @@
+@@ -1644,6 +1737,7 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
      float *caret = stack_caret;
      uint8_t *has_lead = stack_has;
      bool caret_ready = false;
@@ -122,7 +123,7 @@
      size_t nruns = 0;
      double line_x0 = 0.0;
      double line_x1 = 0.0;
-@@ -1729,8 +1823,8 @@
+@@ -1781,8 +1875,8 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
                  at_run_boundary = true;
              }
          }
@@ -133,7 +134,7 @@
              out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
              continue;
          }
-@@ -1747,10 +1841,10 @@
+@@ -1799,10 +1893,10 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
              } else {
                  memset(stack_has, 0, has_bytes);
              }

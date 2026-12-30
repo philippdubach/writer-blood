@@ -1,6 +1,6 @@
 # UI packages of Blood
 
-These folders come from Blood 0.0.26 (`pkg/ui`, `pkg/ui.app` and the packages that `ui` needs). The licence is MIT; see `LICENSE`. The folders do not contain the tests or the files for other systems.
+These folders come from Blood 0.0.27 (`pkg/ui`, `pkg/ui.app` and the packages that `ui` needs). The licence is MIT; see `LICENSE`. The folders do not contain the tests or the files for other systems.
 
 The packages have two changes.
 

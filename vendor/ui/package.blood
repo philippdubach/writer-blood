@@ -1,4 +1,4 @@
-/// The UI toolkit of Blood 0.0.26, for macOS only, with two changes: see vendor/README.md.
+/// The UI toolkit of Blood 0.0.27, for macOS only, with two changes: see vendor/README.md.
 Package {
     name: "ui"
     caps: []

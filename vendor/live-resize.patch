@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
-index 2e59ade..9460c5a 100644
+index c343cfb..452107a 100644
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
-@@ -255,6 +255,75 @@ typedef struct LivePollScope {
+@@ -272,6 +272,75 @@ typedef struct LivePollScope {
  
  static _Thread_local LivePollScope tl_live_poll = { 0 };
  
@@ -78,7 +78,7 @@ index 2e59ade..9460c5a 100644
  static uint64_t alloc_shell_slot(MacShell *s) {
      uint64_t handle = ui_host_table_alloc(&g_shells, s);
      if (handle != 0uLL) s->handle = handle;
-@@ -666,6 +735,18 @@ static void inbox_push_quit(MacShell *s) {
+@@ -709,6 +778,18 @@ static void inbox_push_quit(MacShell *s) {
  static bool dispatch_live_modal_event(MacShell **sp, HostEvent ev) {
      MacShell *s = sp ? *sp : NULL;
      if (!s) return false;
@@ -97,7 +97,7 @@ index 2e59ade..9460c5a 100644
      if (tl_live_poll.active && tl_live_poll.fn && !tl_live_poll.in_callback &&
          (s->in_live_resize || tl_live_poll.in_appkit_send)) {
          uint64_t target_handle = s->handle;
-@@ -2185,7 +2266,7 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
+@@ -2392,7 +2473,7 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
          if (dl) target_s = dl.targetTimestamp;
      }
      uint64_t now_ns = shell_now_ns(s);
@@ -106,7 +106,7 @@ index 2e59ade..9460c5a 100644
          (s->in_live_resize || tl_live_poll.in_appkit_send);
      pthread_mutex_lock(&s->mu);
      uint64_t ts = shell_display_link_ns(target_s, now_ns, s->last_tick_ns);
-@@ -3031,41 +3112,8 @@ static NSView *shell_hit_view(const MacShell *s, NSPoint win_pt) {
+@@ -3435,42 +3516,8 @@ static NSView *shell_hit_view(const MacShell *s, NSPoint win_pt) {
      return [root hitTest:local_pt];
  }
  
@@ -124,8 +124,9 @@ index 2e59ade..9460c5a 100644
 -    flush_fd_overflow(host, s);
 -    pthread_mutex_lock(&s->mu);
 -    (void)inbox_flush_quit_locked(s);
+-    (void)inbox_flush_alert_locked(s);
 -    (void)inbox_flush_repaint_locked(s);
--    bool wake_pending = s->wake_pending || s->fd_overflow || s->quit_pending;
+-    bool wake_pending = s->wake_pending || s->fd_overflow || s->quit_pending || s->alert_pending;
 -    s->wake_pending = false;
 -    pthread_mutex_unlock(&s->mu);
 -    // Check all live shell inboxes before blocking on NSApp; wait_ms == 0 is strictly non-blocking.
@@ -150,7 +151,7 @@ index 2e59ade..9460c5a 100644
      @autoreleasepool {
          NSDate *until = (has_pending || wait_ms == 0uLL)
              ? [NSDate distantPast]
-@@ -3374,6 +3422,58 @@ static uint64_t blood_ui_poll_impl(
+@@ -3863,6 +3910,59 @@ static uint64_t blood_ui_poll_impl(
          }
          [NSApp updateWindows];
      }
@@ -170,8 +171,9 @@ index 2e59ade..9460c5a 100644
 +    flush_fd_overflow(host, s);
 +    pthread_mutex_lock(&s->mu);
 +    (void)inbox_flush_quit_locked(s);
++    (void)inbox_flush_alert_locked(s);
 +    (void)inbox_flush_repaint_locked(s);
-+    bool wake_pending = s->wake_pending || s->fd_overflow || s->quit_pending;
++    bool wake_pending = s->wake_pending || s->fd_overflow || s->quit_pending || s->alert_pending;
 +    s->wake_pending = false;
 +    pthread_mutex_unlock(&s->mu);
 +    // Check all live shell inboxes before blocking on NSApp; wait_ms == 0 is strictly non-blocking.
@@ -209,7 +211,7 @@ index 2e59ade..9460c5a 100644
  
      tl_live_poll = prev_scope;
  
-@@ -3404,7 +3504,7 @@ uint64_t blood_ui_poll_live(
+@@ -3893,7 +3993,7 @@ uint64_t blood_ui_poll_live(
  }
  
  void blood_ui_wait(uint64_t wait_ms) {
@@ -263,10 +265,10 @@ index 0000000..37e7d67
 +// From the side stack back to the poll's, until it enters again.
 +void ui_side_leave(void) { (void)swapcontext(&g_side, &g_poll); }
 diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
-index ce00934..69c0446 100644
+index 7f33bc1..fb24c45 100644
 --- a/pkg/ui/package.blood
 +++ b/pkg/ui/package.blood
-@@ -19,7 +19,7 @@ Package {
+@@ -22,7 +22,7 @@ Package {
          // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
          common: Link { include_dirs: ["."] }
          macos: Link {
